@@ -1,7 +1,10 @@
-dist/*.o
-dist/*.elf
-dist/micrograd-host
-web/node_modules
-web/dist
+# Collected ROMs from the root `make gba`. Each game commits its own dist/*.gba.
+/dist/
+
+games/*/dist/*.o
+games/*/dist/*.elf
+games/*/dist/*-host
+games/*/web/node_modules
+games/*/web/dist
 *.ppm
 .DS_Store

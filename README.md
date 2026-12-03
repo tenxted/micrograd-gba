@@ -6,6 +6,8 @@ You do not sit through quizzes about derivatives. You bump a number and watch th
 
 The same scalar autograd engine runs on the GBA and in the browser. The ROM is a real `.gba`.
 
+![Title screen. MICROGRAD, Zero to Hero. Three nodes, plus, times, and L, and a prompt to press Start.](docs/title.png)
+
 ## The labs
 
 They follow the video’s order:
@@ -22,6 +24,8 @@ They follow the video’s order:
 10. **A neuron** — `o = tanh(x1 w1 + x2 w2 + b)`. `x2` is 0, so `w2` cannot matter.
 11. **Used twice** — `b = a + a`. Two paths, grads add. `+=`, not overwrite.
 12. **Train** — loss, zero-grad, backward, step. Forget zero-grad and they pile up.
+
+![The lab list, from A Tiny Bump through Train.](docs/labs.png)
 
 ## Controls
 
@@ -42,9 +46,30 @@ Each lab opens with why it exists and a one-line goal. During play the top bar k
 
 The pictures are the lesson:
 
+![A tiny bump. f(x) = 2x, with the gold run and the red rise drawn on the curve.](docs/bump.png)
+
+![Find the valley. f(x) = 3x² − 4x + 5, the same bump drawn next to 6x−4.](docs/valley.png)
+
 - On the plots, the gold and red corner is rise over run. `H` is the bump, `DF` is how much `f` moved, and slope is `DF/H`. In the valley the same bump is printed next to `6x−4`.
+
+![Three knobs. d = a*b + c, the partial DD/DA = B, and the meter’s green side where D is at most 0.](docs/knobs.png)
+
 - Knob cards are partial derivatives. `DD/DA = B`. The meter’s green side is `D <= 0`.
+
+![L = (a·b + c)·f. Green numbers are values, the red number is the grad, and the orange edge is ready to fire.](docs/chain.png)
+
+![Used twice. Two wires leave A, each tagged +1, so the grads add.](docs/twice.png)
+
 - Graph chips: gold tab is a weight, gray tab is frozen data, green number is the forward value, red number is the grad. An orange edge is armed. A wire tag is the local factor (`*-2`, `+1`, or the tanh gate). Two wires out of one node mean the grads add.
+
+![tanh. The output flattens as n grows, and the purple gate 1 − o² closes.](docs/tanh.png)
+
+- tanh squashes into ±1. Purple is the gate `1 − o²`, and it closes when the curve flattens.
+
+![Train. The step lamp is lit, the weights have moved, and the loss curve is falling.](docs/train.png)
+
+![Train with zero skipped. The zero lamp is red, the curve is the piled loss, and the coach says the grads are still stacked.](docs/train-piled.png)
+
 - Train lamps are the loop: forward, zero, backward, step. The curve is the loss. Skip zero and the zero lamp goes red because the grads stacked.
 
 ## Build

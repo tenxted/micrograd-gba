@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   release:
-    name: Build and publish micrograd.gba
+    name: Build and publish the ROMs
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -27,16 +27,26 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc-arm-none-eabi
 
-      - name: Check the autograd engine
+      - name: Check each game
         run: make test
 
-      - name: Build the ROM
+      - name: Build the ROMs
         run: make gba
 
-      - name: Check the ROM header
-        run: file dist/micrograd.gba | grep -q "Game Boy Advance ROM image"
+      - name: Check the ROM headers
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          roms=(dist/*.gba)
+          if ((${#roms[@]} == 0)); then
+            echo "make gba produced no ROMs in dist/" >&2
+            exit 1
+          fi
+          for rom in "${roms[@]}"; do
+            file "$rom" | grep -q "Game Boy Advance ROM image"
+          done
 
-      - name: Publish the ROM
+      - name: Publish the ROMs
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
@@ -47,11 +57,17 @@ jobs:
             echo "Release tag must look like v0.1.0 (got: ${tag})" >&2
             exit 1
           fi
+          shopt -s nullglob
+          roms=(dist/*.gba)
+          if ((${#roms[@]} == 0)); then
+            echo "no ROMs to publish" >&2
+            exit 1
+          fi
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/micrograd.gba --clobber
+            gh release upload "$tag" "${roms[@]}" --clobber
           else
-            gh release create "$tag" dist/micrograd.gba \
+            gh release create "$tag" "${roms[@]}" \
               --target "$GITHUB_SHA" \
-              --title "micrograd ${tag}" \
+              --title "Zero to Hero ${tag}" \
               --generate-notes
           fi

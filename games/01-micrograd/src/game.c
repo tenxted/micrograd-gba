@@ -3,1824 +3,1249 @@
 #include "platform.h"
 #include "value.h"
 #include "fx.h"
+#ifdef HOST
+#include <stdio.h>
+#endif
 
-enum {
-    SC_TITLE = 0,
-    SC_SELECT,
-    SC_BRIEF,
-    SC_PLAY,
-    SC_CLEAR,
-    SC_END
-};
+#define NLEVEL 8
 
-enum {
-    MD_PLOT = 0,
-    MD_KNOBS,
-    MD_GRAPH,
-    MD_TANH,
-    MD_TRAIN
-};
+enum { SC_TITLE = 0, SC_SELECT, SC_BRIEF, SC_PLAY, SC_RANK };
 
-enum { PH_FWD = 0, PH_BACK, PH_NUDGE };
+enum { FK_NODE = 0, FK_ZERO, FK_LR, FK_ORD };
 
-enum {
-    LV_BUMP = 0,
-    LV_VALLEY,
-    LV_KNOBS,
-    LV_EXPR,
-    LV_MUL,
-    LV_PLUS,
-    LV_CHAIN,
-    LV_STEP,
-    LV_TANH,
-    LV_NEURON,
-    LV_TWICE,
-    LV_TRAIN,
-    LV_COUNT
-};
-
-#define NODE_W 50
-#define NODE_H 26
-#define FX_EPS (FX_ONE / 5)
-#define FX_NEURON_B 450990 /* 6.88135 */
+enum { OV_BOTH = 0, OV_FWD, OV_BACK, OV_DIAG };
 
 typedef struct {
-    const char *name;
-    const char *line[4];
-    const char *win;
-    const char *why;
-    const char *goal;
-    const char *payoff;
-    u8 mode;
-} Level;
+    u8 op[MAX_NODES];
+    u8 accum[MAX_NODES];
+    u8 preset_i[MAX_NODES];
+    u8 back[MAX_NODES];
+    u8 zero;
+    u8 lr_i;
+} Snap;
 
-static const Level k_levels[LV_COUNT] = {
-    { "A TINY BUMP",
-      { "A NUDGES X BY A TINY H.",
-        "THE CURVE RISES BY DF.",
-        "SLOPE IS DF DIVIDED BY H.",
-        "PLUS SLOPE: WALK RIGHT." },
-      "YOU FOLLOWED THE SLOPE",
-      "RISE OVER RUN",
-      "GET F TO 6",
-      "DF/H WAS THE WAY UP", MD_PLOT },
-    { "FIND THE VALLEY",
-      { "F IS A BOWL: 3X*X-4X+5.",
-        "SLOPE PLUS MEANS GO LEFT.",
-        "SLOPE MINUS: GO RIGHT.",
-        "FLAT MEANS THE BOTTOM." },
-      "FLAT SLOPE, LOWEST F",
-      "WALK AGAINST THE SLOPE",
-      "FIND THE BOTTOM",
-      "THE BUMP MATCHED 6X-4", MD_PLOT },
-    { "THREE KNOBS",
-      { "D = A*B+C. ONE KNOB.",
-        "SLOPE OF A IS JUST B.",
-        "B IS -3, SO A GOES UP.",
-        "C ALWAYS HAS SLOPE 1." },
-      "A'S SLOPE WAS B",
-      "ONE PARTIAL AT A TIME",
-      "MAKE D <= 0",
-      "B WAS -3, SO A CLIMBED", MD_KNOBS },
-    { "THE EXPRESSION",
-      { "A NODE REMEMBERS PARENTS.",
-        "GREEN MEANS IT HAS A VALUE.",
-        "? MEANS WAIT FOR THEM.",
-        "EVAL UNTIL L IS FILLED." },
-      "CHILDREN BEFORE PARENTS",
-      "ORDER IS THE FORWARD PASS",
-      "EVALUATE L",
-      "THE GRAPH FILLED IN ORDER", MD_GRAPH },
-    { "THE MUL GATE",
-      { "RED IS THE INCOMING GRAD.",
-        "A WIRE SHOWS ITS FACTOR.",
-        "EACH CHILD TIMES THE OTHER.",
-        "FIRE THE ORANGE MUL." },
-      "D GOT F, F GOT D",
-      "MUL TIMES THE OTHER INPUT",
-      "FIRE L BACKWARD",
-      "D -2 AND F 4", MD_GRAPH },
-    { "PLUS ROUTES",
-      { "PLUS HAS LOCAL SLOPE 1.",
-        "IT COPIES THE INCOMING GRAD.",
-        "CHAIN RULE: 1 TIMES IN.",
-        "FIRE D. BOTH LEAVES MATCH." },
-      "BOTH LEAVES GOT -2",
-      "PLUS IS A COPY",
-      "COPY GRAD TO E AND C",
-      "COPIED. LOCAL SLOPE IS 1", MD_GRAPH },
-    { "L=(A*B+C)*F",
-      { "ORANGE IS READY TO FIRE.",
-        "START AT L. WALK TO LEAVES.",
-        "MUL SCALES. PLUS COPIES.",
-        "EVERY LEAF GRAD MUST FILL." },
-      "THE VIDEO'S NUMBERS",
-      "LOCAL RULES, END TO END",
-      "FILL EVERY LEAF GRAD",
-      "A 6   B -4   C -2   F 4", MD_GRAPH },
-    { "ONE STEP",
-      { "GREEN EDGE: GRAD IS PLUS.",
-        "RED EDGE: GRAD IS MINUS.",
-        "A WALKS A LEAF THAT WAY.",
-        "GET L ABOVE -7.50." },
-      "L MOVED WITH THE GRAD",
-      "THE GRADIENT IS A DIRECTION",
-      "RAISE L PAST -7.50",
-      "ONE STEP. L ROSE", MD_GRAPH },
-    { "TANH",
-      { "O=TANH(N) STAYS IN +-1.",
-        "PURPLE IS THE GATE 1-O*O.",
-        "SATURATE AND THE GATE DIES.",
-        "THEN PARK THE GATE AT 0.50." },
-      "GATE PARKED AT 0.50",
-      "SATURATION KILLS THE GRAD",
-      "GATE = 0.50",
-      "NOT TOO FLAT, NOT TOO DEAD", MD_TANH },
-    { "A NEURON",
-      { "GRAY TABS ARE FROZEN DATA.",
-        "GOLD TABS ARE WEIGHTS.",
-        "X2 IS 0, SO W2 GETS 0.",
-        "FIRE FROM O BACK TO LEAVES." },
-      "W2 IS ZERO. TRUE.",
-      "A DEAD INPUT TEACHES ZERO",
-      "FIRE THE WHOLE NEURON",
-      "W2 GOT NOTHING. X2 WAS 0", MD_GRAPH },
-    { "USED TWICE",
-      { "TWO WIRES LEAVE A.",
-        "EACH CARRIES A COPY OF +1.",
-        "THEY ADD. NOT OVERWRITE.",
-        "A.GRAD LANDS ON 2." },
-      "TWO PATHS ADDED",
-      "PATHS ADD",
-      "A.GRAD SHOULD BE 2",
-      "1+1. A.GRAD IS 2", MD_GRAPH },
-    { "TRAIN",
-      { "FOUR BEATS. WATCH THE LAMPS.",
-        "A DOES FWD, BACK, AND STEP.",
-        "SELECT IS ZERO GRAD.",
-        "SKIP ZERO AND THEY PILE." },
-      "LOSS FELL ON PURPOSE",
-      "THE LOOP, IN ORDER",
-      "DRIVE LOSS DOWN",
-      "FWD, ZERO, BACK, STEP", MD_TRAIN },
+typedef struct {
+    u8 kind;
+    u8 idx;
+    int x, y;
+} Foc;
+
+typedef struct {
+    u8 a, b;
+    u8 t;
+    u8 back;
+} Pulse;
+
+static const char *k_name[NLEVEL] = {
+    "DEAD WIRE", "DIAMOND", "SAT WALL", "HANGOVER",
+    "WOBBLE", "BAD ORDER", "NEURON", "MELTDOWN"
 };
 
-static int s_screen;
-static int s_level;
-static int s_cursor;
-static int s_sel;
-static int s_phase;
-static int s_frame;
-static int s_toast_t;
-static int s_flash_t;
-static int s_flash_i;
-static int s_repeat;
-static u16 s_cleared;
-static u16 s_unlocked = 1;
-static char s_toast[36];
-static Graph s_g;
-
-static fx s_plot_x;
-static fx s_plot_slope;
-static int s_plot_kind;
-static int s_probed;
-
-static fx s_knob[3];
-static int s_knob_i;
-static fx s_knob_slope;
-static int s_knob_bumps;
-
-static fx s_tn;
-static int s_tstage;
-
-static fx s_w1, s_w2, s_b;
-static fx s_gw1, s_gw2, s_gb;
-static fx s_pred[4];
-static fx s_loss;
-static fx s_eta;
-static int s_eta_i;
-static int s_need_zero;
-static int s_piled;
-static int s_steps;
-static int s_won;
-static int s_help;
-static char s_coach[32];
-static fx s_plot_df;
-static fx s_plot_h;
-static int s_spark_t;
-static int s_spark_i;
-static fx s_hist[40];
-static int s_hist_n;
-static int s_beat_t;
-static fx s_l0;
-
-static const fx k_xs[4][2] = {
-    { FX_FROM_INT(1), FX_FROM_INT(1) },
-    { FX_FROM_INT(1), -FX_FROM_INT(1) },
-    { -FX_FROM_INT(1), FX_FROM_INT(1) },
-    { -FX_FROM_INT(1), -FX_FROM_INT(1) }
-};
-static const fx k_ys[4] = {
-    FX_ONE, -FX_ONE, -FX_ONE, -FX_ONE
-};
-static const fx k_etas[5] = {
-    FX_ONE / 100, FX_ONE / 20, FX_ONE / 10, FX_ONE / 5, FX_ONE / 2
+static const char *k_why[NLEVEL] = {
+    "GATE OUTPUTS ZERO",
+    "PATH DROPS A GRAD",
+    "TANH IS PINNED FLAT",
+    "GRAD IS NEVER CLEARED",
+    "STEP SIZE IS WILD",
+    "BACKWARD TOO SOON",
+    "TWO FAULTS TO PATCH",
+    "THREE FAULTS, XOR"
 };
 
-static fx f_of(fx x);
+static const fx k_goal[NLEVEL] = {
+    FX_ONE / 25, FX_ONE / 20, FX_ONE / 20, FX_ONE / 15,
+    FX_ONE / 15, FX_ONE / 15, FX_ONE / 8, FX_ONE / 3
+};
+
+static const u8 k_par_p[NLEVEL] = { 1, 1, 1, 1, 1, 1, 2, 3 };
+static const int k_par_e[NLEVEL] = { 6, 50, 40, 70, 70, 70, 160, 80 };
+
+static Net g_net;
+static Snap g_snap;
+static int g_screen;
+static int g_level;
+static int g_sel;
+static int g_frame;
+static int g_run;
+static int g_fast;
+static int g_fit;
+static int g_overlay;
+static int g_tick;
+static int g_streak;
+static int g_watch[4];
+static int g_order_edit;
+static fx g_lrs[5];
+static u8 g_nlr;
+static u8 g_lr_i;
+static u16 g_cleared;
+static u8 g_rank[NLEVEL];
+static int g_last_rank;
+static int g_last_patches;
+static int g_last_epochs;
+static Foc g_foc[48];
+static int g_nf;
+static int g_cur;
+static Pulse g_pulse[40];
+static int g_npulse;
+static u8 g_plot[24 * 28];
+static int g_plot_w;
+static int g_plot_h;
+static int g_plot_age;
 
 static int hit(u16 k, u16 p, u16 m) { return (k & m) && !(p & m); }
 
-static void cpy(char *d, const char *s, int cap) {
-    int i = 0;
-    while (s[i] && i < cap - 1) {
-        d[i] = s[i];
-        i++;
+static const char *op_name(u8 op) {
+    switch (op) {
+    case OP_CONST: return "CON";
+    case OP_PARAM: return "PAR";
+    case OP_INPUT: return "IN";
+    case OP_ADD: return "ADD";
+    case OP_SUB: return "SUB";
+    case OP_MUL: return "MUL";
+    case OP_TANH: return "TNH";
+    case OP_RELU: return "REL";
+    case OP_MSE: return "MSE";
+    default: return "?";
     }
-    d[i] = 0;
 }
 
-static void toast(const char *s) {
-    cpy(s_toast, s, 36);
-    s_toast_t = 90;
-}
-
-static void set_coach(const char *s) { cpy(s_coach, s, 30); }
-
-static void refresh_coach(void) {
-    Node *n;
-    fx o, gate;
-    if (s_toast_t > 0) {
-        set_coach(s_toast);
+static void sync_lr(void) {
+    if (g_nlr == 0) {
         return;
     }
-    switch (s_level) {
-    case LV_BUMP:
-        if (!s_probed) {
-            set_coach("A BUMPS X. SLOPE IS DF/H");
-        } else if (f_of(s_plot_x) >= FX_FROM_INT(6)) {
-            set_coach("F HIT 6. YOU FOLLOWED SLOPE");
-        } else if (s_plot_slope > 0) {
-            set_coach("PLUS SLOPE. WALK RIGHT TO 6");
-        } else if (s_plot_slope < 0) {
-            set_coach("MINUS SLOPE. WALK LEFT");
-        } else {
-            set_coach("SLOPE 0. F IGNORES A NUDGE");
+    if (g_lr_i >= g_nlr) {
+        g_lr_i = (u8)(g_nlr - 1);
+    }
+    g_net.lr = g_lrs[g_lr_i];
+}
+
+static void take_snap(void) {
+    int i;
+    g_snap.zero = g_net.zero_grad;
+    g_snap.lr_i = g_lr_i;
+    for (i = 0; i < g_net.count; i++) {
+        g_snap.op[i] = g_net.n[i].op;
+        g_snap.accum[i] = g_net.n[i].accum;
+        g_snap.preset_i[i] = g_net.n[i].preset_i;
+        g_snap.back[i] = g_net.back[i];
+    }
+}
+
+static void restart_run(void) {
+    int i;
+    sync_lr();
+    for (i = 0; i < g_net.count; i++) {
+        Node *n = &g_net.n[i];
+        n->grad = 0;
+        n->faults = 0;
+        if (n->op == OP_PARAM) {
+            n->data = n->preset[n->preset_i];
         }
-        break;
-    case LV_VALLEY:
-        if (!s_probed) {
-            set_coach("A READS SLOPE. WALK AGAINST");
-        } else if (fx_abs(s_plot_slope) < FX_HALF && f_of(s_plot_x) < FX_FROM_INT(4)) {
-            set_coach("FLAT. THE BUMP FOUND 6X-4");
-        } else if (s_plot_slope > 0) {
-            set_coach("6X-4 IS PLUS. GO LEFT");
-        } else {
-            set_coach("6X-4 IS MINUS. GO RIGHT");
+    }
+    g_net.hist_n = 0;
+    g_net.epoch = 0;
+    g_net.loss_now = 0;
+    g_net.boom = 0;
+    g_streak = 0;
+    g_npulse = 0;
+    g_plot_age = 99;
+}
+
+static void restore_snap(void) {
+    int i;
+    g_net.zero_grad = g_snap.zero;
+    g_lr_i = g_snap.lr_i;
+    for (i = 0; i < g_net.count; i++) {
+        g_net.n[i].op = g_snap.op[i];
+        g_net.n[i].accum = g_snap.accum[i];
+        g_net.n[i].preset_i = g_snap.preset_i[i];
+        if (g_net.n[i].op == OP_PARAM) {
+            g_net.n[i].data = g_net.n[i].preset[g_net.n[i].preset_i];
         }
-        break;
-    case LV_KNOBS:
-        if (!s_probed) {
-            set_coach("A TURNS ONE KNOB. WATCH D");
-        } else if (s_knob_i == 0) {
-            set_coach("PARTIAL OF A EQUALS B");
-        } else if (s_knob_i == 1) {
-            set_coach("PARTIAL OF B EQUALS A");
-        } else {
-            set_coach("PARTIAL OF C IS ALWAYS 1");
+        g_net.back[i] = g_snap.back[i];
+    }
+    restart_run();
+}
+
+static int count_patches(void) {
+    int i;
+    int p = 0;
+    int order_diff = 0;
+    if (g_net.zero_grad != g_snap.zero) {
+        p++;
+    }
+    if (g_lr_i != g_snap.lr_i) {
+        p++;
+    }
+    for (i = 0; i < g_net.count; i++) {
+        if (g_net.n[i].op != g_snap.op[i]) {
+            p++;
         }
-        break;
-    case LV_EXPR:
-        n = &s_g.n[s_cursor];
-        if (s_g.n[s_g.out].ready) {
-            set_coach("L FILLED. FORWARD PASS DONE");
-        } else if (graph_can_eval(&s_g, (u8)s_cursor)) {
-            set_coach("A: BOTH PARENTS READY. EVAL");
-        } else if (n->ready) {
-            set_coach("ALREADY HAS A VALUE. MOVE ON");
-        } else {
-            set_coach("THIS WAITS ON A ?. GO THERE");
+        if (g_net.n[i].accum != g_snap.accum[i]) {
+            p++;
         }
+        if (g_net.n[i].preset_i != g_snap.preset_i[i]) {
+            p++;
+        }
+        if (g_net.back[i] != g_snap.back[i]) {
+            order_diff = 1;
+        }
+    }
+    return p + order_diff;
+}
+
+static int lesson_ok(void) {
+    switch (g_level) {
+    case 0:
+        return g_net.n[g_watch[0]].op == OP_RELU;
+    case 1:
+        return g_net.n[g_watch[0]].accum == 1;
+    case 2:
+        return g_net.n[g_watch[0]].preset_i != 0;
+    case 3:
+        return g_net.zero_grad == 1;
+    case 4:
+        return g_lr_i != 0;
+    case 5:
+        return net_back_ok(&g_net);
+    case 6:
+        return g_net.n[g_watch[0]].op == OP_MUL && g_net.zero_grad == 1;
+    case 7:
+        return g_net.n[g_watch[0]].preset_i != 0 &&
+               g_net.n[g_watch[1]].accum == 1 && g_lr_i != 0;
+    default:
+        return 0;
+    }
+}
+
+static int rank_of(int patches, int epochs) {
+    if (patches <= k_par_p[g_level] && epochs <= k_par_e[g_level]) {
+        return 3;
+    }
+    if (patches <= k_par_p[g_level] + 1 && epochs <= k_par_e[g_level] * 3) {
+        return 2;
+    }
+    return 1;
+}
+
+static void set_lrs(const fx *v, int n, int which) {
+    int i;
+    g_nlr = (u8)n;
+    for (i = 0; i < n; i++) {
+        g_lrs[i] = v[i];
+    }
+    g_lr_i = (u8)which;
+    sync_lr();
+}
+
+static void std_lrs(void) {
+    fx v[4];
+    v[0] = FX_ONE / 100;
+    v[1] = FX_ONE / 20;
+    v[2] = FX_ONE / 10;
+    v[3] = FX_ONE / 4;
+    set_lrs(v, 4, 2);
+}
+
+static void wild_lrs(void) {
+    fx v[5];
+    v[0] = FX_FROM_INT(2);
+    v[1] = FX_ONE / 4;
+    v[2] = FX_ONE / 10;
+    v[3] = FX_ONE / 20;
+    v[4] = FX_ONE / 100;
+    set_lrs(v, 5, 0);
+}
+
+static int visible(const Node *n) { return n->x < 200; }
+
+#define MAX_VE 48
+static u8 g_ve_a[MAX_VE];
+static u8 g_ve_b[MAX_VE];
+static int g_nve;
+
+static void add_ve(int a, int b) {
+    int i;
+    if (a < 0 || b < 0 || a == b || !visible(&g_net.n[a]) || !visible(&g_net.n[b])) {
+        return;
+    }
+    for (i = 0; i < g_nve; i++) {
+        if (g_ve_a[i] == a && g_ve_b[i] == b) {
+            return;
+        }
+    }
+    if (g_nve < MAX_VE) {
+        g_ve_a[g_nve] = (u8)a;
+        g_ve_b[g_nve] = (u8)b;
+        g_nve++;
+    }
+}
+
+/* Hidden gates stay off the 240px graph. A wire jumps to the next visible node. */
+static void walk_ve(int dst, int id, int depth) {
+    int k;
+    if (id < 0 || depth > 16) {
+        return;
+    }
+    if (visible(&g_net.n[id])) {
+        add_ve(id, dst);
+        return;
+    }
+    for (k = 0; k < g_net.n[id].nparent; k++) {
+        walk_ve(dst, g_net.n[id].parent[k], depth + 1);
+    }
+}
+
+static void build_vis_edges(void) {
+    int i;
+    int k;
+    g_nve = 0;
+    for (i = 0; i < g_net.count; i++) {
+        if (!visible(&g_net.n[i])) {
+            continue;
+        }
+        for (k = 0; k < g_net.n[i].nparent; k++) {
+            walk_ve(i, g_net.n[i].parent[k], 0);
+        }
+    }
+}
+
+static void finish_level(void) { net_build_order(&g_net); }
+
+static void load_level(int id) {
+    int x, w, a, b, s, y, l, h, n, m;
+    int x1, x2, w1, w2, bias, m1, m2, h1, h2, o;
+    int a1, a2, b1, c1, c2, b2, v1, v2, b3;
+    int m11, m12, s1, n1, m21, m22, s2, n2, p1, p2, so, no;
+    fx pre[4];
+    g_level = id;
+    net_clear(&g_net);
+    g_order_edit = 0;
+    g_watch[0] = g_watch[1] = g_watch[2] = g_watch[3] = 0;
+    std_lrs();
+    switch (id) {
+    case 0:
+        x = net_add(&g_net, OP_INPUT, 0, 1, 8, 36, "X");
+        a = net_add(&g_net, OP_CONST, 0, 1, 8, 64, "0");
+        b = net_add(&g_net, OP_MUL, 0, 0, 52, 48, "G");
+        y = net_add(&g_net, OP_CONST, 0, 1, 100, 64, "Y");
+        l = net_add(&g_net, OP_MSE, 0, 1, 100, 32, "L");
+        net_parents(&g_net, b, x, a);
+        net_parents(&g_net, l, b, y);
+        g_net.n[b].patch = PATCH_OP;
+        g_watch[0] = b;
+        net_mark_io(&g_net, x, NET_NONE, y, b, l);
+        net_sample(&g_net, -FX_ONE, 0, 0);
+        net_sample(&g_net, -FX_ONE / 2, 0, 0);
+        net_sample(&g_net, FX_ONE / 2, 0, FX_ONE / 2);
+        net_sample(&g_net, FX_ONE, 0, FX_ONE);
+        net_sample(&g_net, FX_ONE + FX_ONE / 2, 0, FX_ONE + FX_ONE / 2);
         break;
-    case LV_MUL:
-    case LV_PLUS:
-    case LV_CHAIN:
-    case LV_NEURON:
-    case LV_TWICE:
-        n = &s_g.n[s_cursor];
-        if (s_phase == PH_BACK) {
-            if (n->leaf) {
-                set_coach("LEAVES RECEIVE. PICK AN OP");
-            } else if (!n->armed) {
-                set_coach("NOT ARMED. START FROM OUTPUT");
-            } else if (n->fired) {
-                set_coach("FIRED. NEXT ORANGE NODE");
-            } else if (n->op == OP_MUL) {
-                set_coach("A: FIRE. WIRES SHOW *FACTOR");
-            } else if (n->op == OP_ADD) {
-                if (n->child[0] == n->child[1]) {
-                    set_coach("A: TWO +1 WIRES. THEY ADD");
-                } else {
-                    set_coach("A: COPY. WIRE SAYS +1");
-                }
-            } else if (n->op == OP_TANH) {
-                set_coach("A: WIRE SHOWS THE GATE");
-            } else {
-                set_coach("A FIRES THE LOCAL RULE");
+    case 1:
+        x = net_add(&g_net, OP_INPUT, 0, 1, 8, 28, "X");
+        w = net_add(&g_net, OP_PARAM, 0, 0, 8, 58, "W");
+        a = net_add(&g_net, OP_MUL, 0, 1, 50, 28, "A");
+        b = net_add(&g_net, OP_MUL, 0, 1, 50, 58, "B");
+        s = net_add(&g_net, OP_ADD, 0, 1, 96, 40, "S");
+        y = net_add(&g_net, OP_CONST, 0, 1, 255, 0, "Y");
+        l = net_add(&g_net, OP_MSE, 0, 1, 96, 70, "L");
+        net_parents(&g_net, a, w, x);
+        net_parents(&g_net, b, w, x);
+        net_parents(&g_net, s, a, b);
+        net_parents(&g_net, l, s, y);
+        g_net.n[w].accum = 0;
+        g_net.n[w].patch = PATCH_ACCUM;
+        g_watch[0] = w;
+        g_lr_i = 0;
+        sync_lr();
+        net_mark_io(&g_net, x, NET_NONE, y, s, l);
+        net_sample(&g_net, FX_ONE, 0, FX_FROM_INT(2));
+        net_sample(&g_net, -FX_ONE, 0, -FX_FROM_INT(2));
+        net_sample(&g_net, FX_ONE / 2, 0, FX_ONE);
+        net_sample(&g_net, -FX_ONE / 2, 0, -FX_ONE);
+        net_sample(&g_net, FX_ONE + FX_ONE / 2, 0, FX_FROM_INT(3));
+        break;
+    case 2:
+        x = net_add(&g_net, OP_INPUT, 0, 1, 8, 40, "X");
+        w = net_add(&g_net, OP_PARAM, FX_FROM_INT(4), 0, 8, 68, "W");
+        n = net_add(&g_net, OP_MUL, 0, 1, 52, 52, "N");
+        h = net_add(&g_net, OP_TANH, 0, 1, 96, 36, "H");
+        y = net_add(&g_net, OP_CONST, 0, 1, 255, 0, "Y");
+        l = net_add(&g_net, OP_MSE, 0, 1, 96, 68, "L");
+        net_parents(&g_net, n, w, x);
+        net_parents(&g_net, h, n, -1);
+        net_parents(&g_net, l, h, y);
+        pre[0] = FX_FROM_INT(4);
+        pre[1] = FX_ONE + FX_ONE / 5;
+        pre[2] = (FX_ONE / 20) * 7;
+        net_presets(&g_net, w, pre, 3, 0);
+        g_watch[0] = w;
+        net_mark_io(&g_net, x, NET_NONE, y, h, l);
+        {
+            static const int xs[] = { -3, -2, -1, 1, 2, 3 };
+            int i;
+            for (i = 0; i < 6; i++) {
+                fx xv = (FX_ONE / 2) * xs[i];
+                net_sample(&g_net, xv, 0, fx_tanh(fx_mul((FX_ONE / 20) * 7, xv)));
             }
         }
         break;
-    case LV_STEP:
-        n = &s_g.n[s_cursor];
-        if (!n->leaf) {
-            set_coach("PICK A LEAF. A NUDGES IT");
-        } else if (n->frozen) {
-            set_coach("GRAY TAB. DATA IS FROZEN");
-        } else if (n->grad > 0) {
-            set_coach("GREEN EDGE. A RAISES IT");
-        } else if (n->grad < 0) {
-            set_coach("RED EDGE. A LOWERS IT");
+    case 3:
+    case 4:
+        x = net_add(&g_net, OP_INPUT, 0, 1, 12, 40, "X");
+        w = net_add(&g_net, OP_PARAM, 0, 0, 12, 70, "W");
+        m = net_add(&g_net, OP_MUL, 0, 1, 60, 52, "M");
+        y = net_add(&g_net, OP_CONST, 0, 1, 255, 0, "Y");
+        l = net_add(&g_net, OP_MSE, 0, 1, 104, 52, "L");
+        net_parents(&g_net, m, w, x);
+        net_parents(&g_net, l, m, y);
+        g_watch[0] = w;
+        net_mark_io(&g_net, x, NET_NONE, y, m, l);
+        net_sample(&g_net, FX_ONE, 0, FX_ONE / 2);
+        net_sample(&g_net, -FX_ONE, 0, -FX_ONE / 2);
+        net_sample(&g_net, FX_ONE / 2, 0, FX_ONE / 4);
+        net_sample(&g_net, -FX_ONE / 2, 0, -FX_ONE / 4);
+        net_sample(&g_net, FX_ONE + FX_ONE / 2, 0, (FX_ONE / 4) * 3);
+        net_sample(&g_net, -(FX_ONE + FX_ONE / 2), 0, -((FX_ONE / 4) * 3));
+        if (id == 3) {
+            g_net.zero_grad = 0;
         } else {
-            set_coach("NO EDGE COLOR. GRAD IS 0");
+            wild_lrs();
         }
         break;
-    case LV_TANH:
-        o = fx_tanh(s_tn);
-        gate = FX_ONE - fx_mul(o, o);
-        if (s_tstage == 0) {
-            set_coach("HOLD RIGHT. PURPLE GATE DIES");
-        } else if (fx_abs(gate - FX_HALF) < FX_ONE / 12) {
-            set_coach("GATE 0.50. THAT IS THE SPOT");
-        } else if (gate < FX_HALF) {
-            set_coach("GATE TOO SMALL. COME BACK");
-        } else {
-            set_coach("GATE TOO OPEN. NUDGE OUT");
+    case 5:
+        x = net_add(&g_net, OP_INPUT, 0, 1, 8, 28, "X");
+        w = net_add(&g_net, OP_PARAM, 0, 0, 8, 56, "W");
+        m = net_add(&g_net, OP_MUL, 0, 1, 48, 40, "M");
+        h = net_add(&g_net, OP_TANH, 0, 1, 92, 28, "H");
+        y = net_add(&g_net, OP_CONST, 0, 1, 255, 0, "Y");
+        l = net_add(&g_net, OP_MSE, 0, 1, 92, 56, "L");
+        net_parents(&g_net, m, w, x);
+        net_parents(&g_net, h, m, -1);
+        net_parents(&g_net, l, h, y);
+        g_watch[0] = m;
+        g_watch[1] = h;
+        g_order_edit = 1;
+        net_mark_io(&g_net, x, NET_NONE, y, h, l);
+        {
+            static const int xs[] = { -2, -1, 1, 2 };
+            int i;
+            for (i = 0; i < 4; i++) {
+                fx xv = (FX_ONE / 2) * xs[i];
+                net_sample(&g_net, xv, 0, fx_tanh(fx_mul(FX_ONE / 2, xv)));
+            }
         }
         break;
-    case LV_TRAIN:
-        if (s_piled) {
-            set_coach("RED LAMP. SELECT ZEROES THEM");
-        } else if (s_need_zero) {
-            set_coach("ZERO LAMP. SELECT, THEN A");
-        } else if (s_steps == 0) {
-            set_coach("A RUNS FWD, BACK, AND STEP");
-        } else {
-            set_coach("LOSS CURVE SHOULD FALL");
-        }
+    case 6:
+        x1 = net_add(&g_net, OP_INPUT, 0, 1, 4, 24, "X1");
+        x2 = net_add(&g_net, OP_INPUT, 0, 1, 4, 46, "X2");
+        w1 = net_add(&g_net, OP_PARAM, FX_ONE / 5, 0, 36, 24, "W1");
+        w2 = net_add(&g_net, OP_PARAM, -FX_ONE / 4, 0, 36, 46, "W2");
+        bias = net_add(&g_net, OP_PARAM, 0, 0, 4, 68, "B");
+        m1 = net_add(&g_net, OP_SUB, 0, 0, 70, 24, "M1");
+        m2 = net_add(&g_net, OP_MUL, 0, 1, 70, 46, "M2");
+        s = net_add(&g_net, OP_ADD, 0, 1, 36, 68, "S");
+        n = net_add(&g_net, OP_ADD, 0, 1, 70, 68, "N");
+        h = net_add(&g_net, OP_TANH, 0, 1, 36, 90, "H");
+        y = net_add(&g_net, OP_CONST, 0, 1, 255, 0, "Y");
+        l = net_add(&g_net, OP_MSE, 0, 1, 70, 90, "L");
+        net_parents(&g_net, m1, w1, x1);
+        net_parents(&g_net, m2, w2, x2);
+        net_parents(&g_net, s, m1, m2);
+        net_parents(&g_net, n, s, bias);
+        net_parents(&g_net, h, n, -1);
+        net_parents(&g_net, l, h, y);
+        g_net.n[m1].patch = PATCH_OP;
+        g_watch[0] = m1;
+        g_lr_i = 1;
+        sync_lr();
+        net_mark_io(&g_net, x1, x2, y, h, l);
+        net_sample(&g_net, -FX_ONE, -FX_ONE, -FX_ONE);
+        net_sample(&g_net, -FX_ONE - FX_ONE / 5, -FX_ONE / 2, -FX_ONE);
+        net_sample(&g_net, -FX_ONE / 2, -FX_ONE, -FX_ONE);
+        net_sample(&g_net, FX_ONE, FX_ONE - FX_ONE / 5, FX_ONE);
+        net_sample(&g_net, FX_ONE - FX_ONE / 4, FX_ONE, FX_ONE);
+        net_sample(&g_net, FX_ONE + FX_ONE / 10, FX_ONE / 3, FX_ONE);
         break;
     default:
-        set_coach("ST OPENS THE LAB NOTE");
+        x1 = net_add(&g_net, OP_INPUT, 0, 1, 4, 26, "X1");
+        x2 = net_add(&g_net, OP_INPUT, 0, 1, 4, 52, "X2");
+        pre[0] = FX_FROM_INT(8);
+        pre[1] = FX_FROM_INT(3);
+        a1 = net_add(&g_net, OP_PARAM, pre[0], 0, 36, 26, "A1");
+        a2 = net_add(&g_net, OP_PARAM, FX_FROM_INT(3), 0, 255, 0, "A2");
+        b1 = net_add(&g_net, OP_PARAM, -FX_FROM_INT(2), 0, 255, 0, "B1");
+        c1 = net_add(&g_net, OP_PARAM, -FX_FROM_INT(3), 0, 255, 0, "C1");
+        c2 = net_add(&g_net, OP_PARAM, -FX_FROM_INT(3), 0, 255, 0, "C2");
+        b2 = net_add(&g_net, OP_PARAM, -FX_FROM_INT(2), 0, 255, 0, "B2");
+        v1 = net_add(&g_net, OP_PARAM, -FX_FROM_INT(3), 0, 255, 0, "V1");
+        v2 = net_add(&g_net, OP_PARAM, -FX_FROM_INT(3), 0, 255, 0, "V2");
+        b3 = net_add(&g_net, OP_PARAM, -FX_FROM_INT(3), 0, 255, 0, "B3");
+        m11 = net_add(&g_net, OP_MUL, 0, 1, 255, 0, "");
+        m12 = net_add(&g_net, OP_MUL, 0, 1, 255, 0, "");
+        s1 = net_add(&g_net, OP_ADD, 0, 1, 255, 0, "");
+        n1 = net_add(&g_net, OP_ADD, 0, 1, 255, 0, "");
+        h1 = net_add(&g_net, OP_TANH, 0, 1, 78, 26, "H1");
+        m21 = net_add(&g_net, OP_MUL, 0, 1, 255, 0, "");
+        m22 = net_add(&g_net, OP_MUL, 0, 1, 255, 0, "");
+        s2 = net_add(&g_net, OP_ADD, 0, 1, 255, 0, "");
+        n2 = net_add(&g_net, OP_ADD, 0, 1, 255, 0, "");
+        h2 = net_add(&g_net, OP_TANH, 0, 1, 78, 52, "H2");
+        p1 = net_add(&g_net, OP_MUL, 0, 1, 255, 0, "");
+        p2 = net_add(&g_net, OP_MUL, 0, 1, 255, 0, "");
+        so = net_add(&g_net, OP_ADD, 0, 1, 255, 0, "");
+        no = net_add(&g_net, OP_ADD, 0, 1, 255, 0, "");
+        o = net_add(&g_net, OP_TANH, 0, 1, 112, 38, "O");
+        y = net_add(&g_net, OP_CONST, 0, 1, 255, 0, "Y");
+        l = net_add(&g_net, OP_MSE, 0, 1, 112, 64, "L");
+        net_parents(&g_net, m11, a1, x1);
+        net_parents(&g_net, m12, a2, x2);
+        net_parents(&g_net, s1, m11, m12);
+        net_parents(&g_net, n1, s1, b1);
+        net_parents(&g_net, h1, n1, -1);
+        net_parents(&g_net, m21, c1, x1);
+        net_parents(&g_net, m22, c2, x2);
+        net_parents(&g_net, s2, m21, m22);
+        net_parents(&g_net, n2, s2, b2);
+        net_parents(&g_net, h2, n2, -1);
+        net_parents(&g_net, p1, v1, h1);
+        net_parents(&g_net, p2, v2, h2);
+        net_parents(&g_net, so, p1, p2);
+        net_parents(&g_net, no, so, b3);
+        net_parents(&g_net, o, no, -1);
+        net_parents(&g_net, l, o, y);
+        net_presets(&g_net, a1, pre, 2, 0);
+        g_net.n[x1].accum = 0;
+        g_net.n[x1].patch = PATCH_ACCUM;
+        g_watch[0] = a1;
+        g_watch[1] = x1;
+        wild_lrs();
+        net_mark_io(&g_net, x1, x2, y, o, l);
+        net_sample(&g_net, -FX_ONE, -FX_ONE, -FX_ONE);
+        net_sample(&g_net, -FX_ONE, FX_ONE, FX_ONE);
+        net_sample(&g_net, FX_ONE, -FX_ONE, FX_ONE);
+        net_sample(&g_net, FX_ONE, FX_ONE, -FX_ONE);
         break;
     }
+    finish_level();
+    if (id == 3 || id == 6) {
+        g_net.zero_grad = 0;
+    }
+    if (id == 5) {
+        int i;
+        int ih = -1;
+        int im = -1;
+        for (i = 0; i < g_net.norder; i++) {
+            if (g_net.back[i] == g_watch[1]) {
+                ih = i;
+            }
+            if (g_net.back[i] == g_watch[0]) {
+                im = i;
+            }
+        }
+        if (ih >= 0 && im >= 0) {
+            u8 tmp = g_net.back[ih];
+            g_net.back[ih] = g_net.back[im];
+            g_net.back[im] = tmp;
+        }
+    }
+    take_snap();
+    restart_run();
+    g_run = 0;
+    g_tick = 0;
 }
 
-static void nclear(Node *n) {
+static void build_focus(void) {
     int i;
-    for (i = 0; i < 8; i++) {
-        n->label[i] = 0;
-    }
-    n->op = OP_LEAF;
-    n->x = n->y = 0;
-    n->data = n->grad = 0;
-    n->child[0] = n->child[1] = 0;
-    n->nchild = n->leaf = n->weight = n->frozen = 0;
-    n->ready = n->armed = n->fired = 0;
-}
-
-static u8 add_leaf(const char *lab, fx data, int x, int y, int weight, int frozen) {
-    Node *n = &s_g.n[s_g.count];
-    nclear(n);
-    cpy(n->label, lab, 8);
-    n->op = OP_LEAF;
-    n->data = data;
-    n->x = (s16)x;
-    n->y = (s16)y;
-    n->leaf = 1;
-    n->weight = (u8)weight;
-    n->frozen = (u8)frozen;
-    n->ready = 1;
-    return s_g.count++;
-}
-
-static u8 add_op(const char *lab, Op op, u8 a, u8 b, int x, int y) {
-    Node *n = &s_g.n[s_g.count];
-    nclear(n);
-    cpy(n->label, lab, 8);
-    n->op = op;
-    n->x = (s16)x;
-    n->y = (s16)y;
-    n->child[0] = a;
-    n->child[1] = b;
-    n->nchild = (op == OP_TANH) ? 1 : 2;
-    return s_g.count++;
-}
-
-static fx f_linear(fx x) { return fx_mul(FX_FROM_INT(2), x); }
-
-static fx f_quad(fx x) {
-    return fx_mul(FX_FROM_INT(3), fx_mul(x, x)) - fx_mul(FX_FROM_INT(4), x) + FX_FROM_INT(5);
-}
-
-static fx f_of(fx x) { return s_plot_kind ? f_quad(x) : f_linear(x); }
-
-static fx knob_d(void) {
-    return fx_mul(s_knob[0], s_knob[1]) + s_knob[2];
-}
-
-static void train_forward(void) {
-    int i;
-    s_loss = 0;
-    for (i = 0; i < 4; i++) {
-        fx n = fx_mul(s_w1, k_xs[i][0]) + fx_mul(s_w2, k_xs[i][1]) + s_b;
-        fx o = fx_tanh(n);
-        fx d = o - k_ys[i];
-        s_pred[i] = o;
-        s_loss += fx_mul(d, d);
-    }
-}
-
-static void train_backward(int accumulate) {
-    int i;
-    if (!accumulate) {
-        s_gw1 = s_gw2 = s_gb = 0;
-    }
-    for (i = 0; i < 4; i++) {
-        fx n = fx_mul(s_w1, k_xs[i][0]) + fx_mul(s_w2, k_xs[i][1]) + s_b;
-        fx o = fx_tanh(n);
-        fx d = o - k_ys[i];
-        fx dldo = fx_mul(FX_FROM_INT(2), d);
-        fx dldn = fx_mul(dldo, FX_ONE - fx_mul(o, o));
-        s_gw1 += fx_mul(dldn, k_xs[i][0]);
-        s_gw2 += fx_mul(dldn, k_xs[i][1]);
-        s_gb += dldn;
-    }
-}
-
-static void build_famous(int with_l) {
-    u8 a, b, c, e, d, f, l;
-    s_g.count = 0;
-    a = add_leaf("A", FX_FROM_INT(2), 12, 22, 1, 0);
-    b = add_leaf("B", FX_FROM_INT(-3), 70, 22, 1, 0);
-    e = add_op("E=A*B", OP_MUL, a, b, 40, 50);
-    c = add_leaf("C", FX_FROM_INT(10), 130, 50, 1, 0);
-    d = add_op("D=E+C", OP_ADD, e, c, 84, 78);
-    f = add_leaf("F", FX_FROM_INT(-2), 176, 78, 1, 0);
-    if (with_l) {
-        l = add_op("L=D*F", OP_MUL, d, f, 124, 106);
-        s_g.out = l;
-    } else {
-        s_g.out = d;
-    }
-}
-
-static void load_level(int id) {
-    s_level = id;
-    s_cursor = 0;
-    s_won = 0;
-    s_help = 0;
-    s_flash_t = 0;
-    s_spark_t = 0;
-    s_beat_t = 0;
-    s_hist_n = 0;
-    s_toast_t = 0;
-    s_toast[0] = 0;
-    s_coach[0] = 0;
-    s_probed = 0;
-    s_knob_bumps = 0;
-    s_piled = 0;
-    s_need_zero = 0;
-    s_steps = 0;
-    s_eta_i = 2;
-    s_eta = k_etas[s_eta_i];
-    s_g.count = 0;
-    s_phase = PH_FWD;
-
-    switch (id) {
-    case LV_BUMP:
-        s_plot_kind = 0;
-        s_plot_x = FX_FROM_INT(1);
-        s_plot_slope = 0;
-        s_plot_df = 0;
-        s_plot_h = FX_ONE / 4;
-        break;
-    case LV_VALLEY:
-        s_plot_kind = 1;
-        s_plot_x = FX_FROM_INT(2);
-        s_plot_slope = 0;
-        s_plot_df = 0;
-        s_plot_h = FX_ONE / 1024;
-        break;
-    case LV_KNOBS:
-        s_knob[0] = FX_FROM_INT(2);
-        s_knob[1] = FX_FROM_INT(-3);
-        s_knob[2] = FX_FROM_INT(10);
-        s_knob_i = 0;
-        s_knob_slope = 0;
-        break;
-    case LV_EXPR:
-        build_famous(1);
-        graph_reset_runtime(&s_g);
-        s_phase = PH_FWD;
-        break;
-    case LV_MUL:
-        s_g.count = 0;
-        {
-            u8 d = add_leaf("D", FX_FROM_INT(4), 40, 48, 1, 0);
-            u8 f = add_leaf("F", FX_FROM_INT(-2), 140, 48, 1, 0);
-            u8 l = add_op("L=D*F", OP_MUL, d, f, 90, 96);
-            s_g.out = l;
-        }
-        graph_forward_all(&s_g);
-        graph_zero_grad(&s_g);
-        s_g.n[s_g.out].grad = FX_ONE;
-        s_g.n[s_g.out].armed = 1;
-        s_phase = PH_BACK;
-        s_cursor = (int)s_g.out;
-        break;
-    case LV_PLUS:
-        s_g.count = 0;
-        {
-            u8 e = add_leaf("E", FX_FROM_INT(-6), 30, 44, 1, 0);
-            u8 c = add_leaf("C", FX_FROM_INT(10), 130, 44, 1, 0);
-            u8 d = add_op("D=E+C", OP_ADD, e, c, 80, 96);
-            s_g.out = d;
-        }
-        graph_forward_all(&s_g);
-        graph_zero_grad(&s_g);
-        s_g.n[s_g.out].grad = FX_FROM_INT(-2);
-        s_g.n[s_g.out].armed = 1;
-        s_phase = PH_BACK;
-        s_cursor = (int)s_g.out;
-        break;
-    case LV_CHAIN:
-        build_famous(1);
-        graph_forward_all(&s_g);
-        graph_zero_grad(&s_g);
-        s_g.n[s_g.out].grad = FX_ONE;
-        s_g.n[s_g.out].armed = 1;
-        s_phase = PH_BACK;
-        s_cursor = (int)s_g.out;
-        break;
-    case LV_STEP:
-        build_famous(1);
-        graph_forward_all(&s_g);
-        graph_backward_all(&s_g);
-        s_phase = PH_NUDGE;
-        s_eta_i = 0;
-        s_eta = k_etas[0];
-        s_cursor = 0;
-        s_l0 = s_g.n[s_g.out].data;
-        break;
-    case LV_TANH:
-        s_tn = FX_FROM_INT(0);
-        s_tstage = 0;
-        break;
-    case LV_NEURON:
-        s_g.count = 0;
-        {
-            u8 x1 = add_leaf("X1", FX_FROM_INT(2), 4, 22, 0, 1);
-            u8 w1 = add_leaf("W1", FX_FROM_INT(-3), 58, 22, 1, 0);
-            u8 x2 = add_leaf("X2", 0, 122, 22, 0, 1);
-            u8 w2 = add_leaf("W2", FX_FROM_INT(1), 180, 22, 1, 0);
-            u8 xw1 = add_op("X1W1", OP_MUL, x1, w1, 16, 50);
-            u8 xw2 = add_op("X2W2", OP_MUL, x2, w2, 148, 50);
-            u8 s = add_op("SUM", OP_ADD, xw1, xw2, 28, 78);
-            u8 bb = add_leaf("B", FX_NEURON_B, 176, 78, 1, 0);
-            u8 n = add_op("N", OP_ADD, s, bb, 20, 106);
-            u8 o = add_op("O", OP_TANH, n, 0, 150, 106);
-            s_g.out = o;
-        }
-        graph_forward_all(&s_g);
-        graph_zero_grad(&s_g);
-        s_g.n[s_g.out].grad = FX_ONE;
-        s_g.n[s_g.out].armed = 1;
-        s_phase = PH_BACK;
-        s_cursor = (int)s_g.out;
-        break;
-    case LV_TWICE:
-        s_g.count = 0;
-        {
-            u8 a = add_leaf("A", FX_FROM_INT(3), 96, 36, 1, 0);
-            u8 b = add_op("B=A+A", OP_ADD, a, a, 96, 96);
-            s_g.out = b;
-        }
-        graph_forward_all(&s_g);
-        graph_zero_grad(&s_g);
-        s_g.n[s_g.out].grad = FX_ONE;
-        s_g.n[s_g.out].armed = 1;
-        s_phase = PH_BACK;
-        s_cursor = (int)s_g.out;
-        break;
-    case LV_TRAIN:
-        s_w1 = FX_ONE / 5;
-        s_w2 = -FX_ONE / 8;
-        s_b = FX_ONE / 10;
-        s_gw1 = s_gw2 = s_gb = 0;
-        train_forward();
-        s_hist_n = 0;
-        s_hist[s_hist_n++] = s_loss;
-        break;
-    default:
-        break;
-    }
-}
-
-static int unlocked(int id) {
-    if (id == 0) {
-        return 1;
-    }
-    return (s_unlocked & (u16)(1u << id)) != 0;
-}
-
-static void mark_cleared(int id) {
-    s_cleared |= (u16)(1u << id);
-    if (id + 1 < LV_COUNT) {
-        s_unlocked |= (u16)(1u << (id + 1));
-    }
-}
-
-static void win_level(void) {
-    if (s_won) {
-        return;
-    }
-    s_won = 1;
-    mark_cleared(s_level);
-    plat_sfx(SFX_WIN);
-    s_screen = SC_CLEAR;
-}
-
-static int leaves_ok(void) {
-    u8 i;
-    for (i = 0; i < s_g.count; i++) {
-        fx ng;
-        if (!s_g.n[i].leaf) {
+    g_nf = 0;
+    for (i = 0; i < g_net.count; i++) {
+        if (!visible(&g_net.n[i])) {
             continue;
         }
-        if (!s_g.n[i].armed) {
-            return 0;
-        }
-        ng = graph_numeric_grad(&s_g, i, FX_ONE / 16);
-        if (fx_abs(ng - s_g.n[i].grad) > FX_ONE / 4) {
-            return 0;
+        g_foc[g_nf].kind = FK_NODE;
+        g_foc[g_nf].idx = (u8)i;
+        g_foc[g_nf].x = g_net.n[i].x + 10;
+        g_foc[g_nf].y = g_net.n[i].y + 6;
+        g_nf++;
+    }
+    g_foc[g_nf].kind = FK_ZERO;
+    g_foc[g_nf].idx = 0;
+    g_foc[g_nf].x = 128;
+    g_foc[g_nf].y = 6;
+    g_nf++;
+    g_foc[g_nf].kind = FK_LR;
+    g_foc[g_nf].idx = 0;
+    g_foc[g_nf].x = 176;
+    g_foc[g_nf].y = 6;
+    g_nf++;
+    if (g_order_edit) {
+        for (i = 0; i < g_net.norder && g_nf < 48; i++) {
+            g_foc[g_nf].kind = FK_ORD;
+            g_foc[g_nf].idx = (u8)i;
+            g_foc[g_nf].x = 36 + i * 16;
+            g_foc[g_nf].y = 96;
+            g_nf++;
         }
     }
-    return 1;
-}
-
-static int ops_fired(void) {
-    u8 i;
-    for (i = 0; i < s_g.count; i++) {
-        if (s_g.n[i].op != OP_LEAF && !s_g.n[i].fired) {
-            return 0;
-        }
-    }
-    return 1;
-}
-
-static void check_win(void) {
-    fx f;
-    fx o;
-    fx gate;
-    switch (s_level) {
-    case LV_BUMP:
-        if (s_probed && f_of(s_plot_x) >= FX_FROM_INT(6)) {
-            win_level();
-        }
-        break;
-    case LV_VALLEY:
-        f = f_of(s_plot_x);
-        if (s_probed && f < FX_FROM_INT(4) && fx_abs(s_plot_slope) < FX_HALF) {
-            win_level();
-        }
-        break;
-    case LV_KNOBS:
-        if (knob_d() <= 0) {
-            win_level();
-        }
-        break;
-    case LV_EXPR:
-        if (s_g.n[s_g.out].ready) {
-            win_level();
-        }
-        break;
-    case LV_PLUS:
-        if (s_g.n[s_g.out].fired && s_g.count >= 3 &&
-            s_g.n[0].grad == s_g.n[s_g.out].grad &&
-            s_g.n[1].grad == s_g.n[s_g.out].grad) {
-            win_level();
-        }
-        break;
-    case LV_MUL:
-    case LV_CHAIN:
-    case LV_NEURON:
-    case LV_TWICE:
-        if (ops_fired() && leaves_ok()) {
-            win_level();
-        }
-        break;
-    case LV_STEP:
-        if (s_g.n[s_g.out].data > -FX_FROM_INT(7) - FX_HALF) {
-            win_level();
-        }
-        break;
-    case LV_TANH:
-        o = fx_tanh(s_tn);
-        gate = FX_ONE - fx_mul(o, o);
-        if (s_tstage == 0 && fx_abs(o) > FX_ONE - FX_ONE / 10) {
-            s_tstage = 1;
-            toast("SATURATED. GATE NEAR 0");
-            plat_sfx(SFX_OK);
-        }
-        if (s_tstage == 1 && fx_abs(gate - FX_HALF) < FX_ONE / 12) {
-            win_level();
-        }
-        break;
-    case LV_TRAIN:
-        if (s_loss < FX_ONE / 3 && s_steps >= 3) {
-            win_level();
-        }
-        break;
-    default:
-        break;
+    if (g_cur >= g_nf) {
+        g_cur = 0;
     }
 }
 
-static void move_cursor(int dx, int dy) {
-    int i, best = -1, best_d = 999999;
-    Node *c = &s_g.n[s_cursor];
-    for (i = 0; i < s_g.count; i++) {
-        int vx, vy, dist, dot;
-        if (i == s_cursor) {
+static void focus_watch(void) {
+    int i;
+    build_focus();
+    g_cur = 0;
+    for (i = 0; i < g_nf; i++) {
+        if (g_foc[i].kind == FK_NODE && g_foc[i].idx == g_watch[0]) {
+            g_cur = i;
+            break;
+        }
+    }
+}
+
+static void enter_level(int id) {
+    load_level(id);
+    g_screen = SC_BRIEF;
+}
+
+static int move_focus(int dx, int dy) {
+    int cx = g_foc[g_cur].x;
+    int cy = g_foc[g_cur].y;
+    int best = -1;
+    int best_score = 1 << 30;
+    int i;
+    for (i = 0; i < g_nf; i++) {
+        int vx = g_foc[i].x - cx;
+        int vy = g_foc[i].y - cy;
+        int pri;
+        int sec;
+        int score;
+        if (i == g_cur) {
             continue;
         }
-        vx = s_g.n[i].x - c->x;
-        vy = s_g.n[i].y - c->y;
-        dot = vx * dx + vy * dy;
-        if (dot <= 0) {
+        pri = dx ? vx * dx : vy * dy;
+        sec = dx ? (vy < 0 ? -vy : vy) : (vx < 0 ? -vx : vx);
+        if (pri < 4) {
             continue;
         }
-        dist = vx * vx + vy * vy;
-        if (dist < best_d) {
-            best_d = dist;
+        score = pri + sec * 4;
+        if (score < best_score) {
+            best_score = score;
             best = i;
         }
     }
     if (best >= 0) {
-        s_cursor = best;
+        g_cur = best;
         plat_sfx(SFX_BLIP);
+        return 1;
     }
+    return 0;
 }
 
-static void try_eval(void) {
-    if (graph_eval(&s_g, (u8)s_cursor)) {
-        s_flash_i = s_cursor;
-        s_flash_t = 20;
-        plat_sfx(SFX_OK);
-        toast("VALUE = FN OF PARENTS");
-    } else {
-        plat_sfx(SFX_BAD);
-        toast("NEED BOTH PARENTS FIRST");
-    }
-}
-
-static void try_fire(void) {
-    Node *n = &s_g.n[s_cursor];
-    if (n->op == OP_LEAF) {
-        plat_sfx(SFX_BAD);
-        toast("LEAVES ONLY RECEIVE GRADS");
-        return;
-    }
-    if (!n->armed) {
-        plat_sfx(SFX_BAD);
-        toast("NOT ARMED. START AT OUTPUT");
-        return;
-    }
-    if (n->fired) {
-        toast("ALREADY FIRED. MOVE ON");
-        return;
-    }
-    if (graph_fire(&s_g, (u8)s_cursor)) {
-        s_flash_i = s_cursor;
-        s_flash_t = 24;
-        s_spark_i = s_cursor;
-        s_spark_t = 36;
-        plat_sfx(SFX_FLOW);
-        if (n->op == OP_MUL && n->nchild == 2 &&
-            (s_g.n[n->child[0]].data == 0 || s_g.n[n->child[1]].data == 0)) {
-            toast("TIMES ZERO. THIS GRAD DIES");
-        } else if (n->op == OP_MUL) {
-            toast("FACTOR IS THE OTHER INPUT");
-        } else if (n->op == OP_ADD && n->child[0] == n->child[1]) {
-            toast("TWO PATHS. 1+1 ADDS");
-        } else if (n->op == OP_ADD) {
-            toast("COPIED. LOCAL SLOPE IS 1");
-        } else if (n->op == OP_TANH) {
-            toast("SCALED BY THE GATE 1-O*O");
-        }
-    }
-}
-
-static void try_nudge(int dir) {
-    Node *n = &s_g.n[s_cursor];
-    fx step;
-    if (!n->leaf) {
-        plat_sfx(SFX_BAD);
-        toast("NUDGE A LEAF");
-        return;
-    }
-    if (n->frozen) {
-        plat_sfx(SFX_BAD);
-        toast("DATA IS FROZEN");
-        return;
-    }
-    step = fx_mul(s_eta, n->grad);
-    n->data += (dir > 0) ? step : -step;
-    graph_forward_all(&s_g);
-    plat_sfx(SFX_STEP);
-}
-
-static void probe_plot(void) {
-    fx h = s_plot_kind ? (FX_ONE / 1024) : (FX_ONE / 4);
-    fx f0 = f_of(s_plot_x);
-    fx f1 = f_of(s_plot_x + h);
-    int first = !s_probed;
-    s_plot_h = h;
-    s_plot_df = f1 - f0;
-    s_plot_slope = fx_div(s_plot_df, h);
-    s_probed = 1;
-    plat_sfx(SFX_OK);
-    if (first) {
-        toast(s_plot_kind ? "TINY H. BUMP VS 6X-4" : "SEE H AND DF ON THE CURVE");
-    }
-}
-
-static void bump_knob(int dir) {
-    fx h = FX_ONE / 2;
-    fx d0 = knob_d();
-    s_knob[s_knob_i] += dir > 0 ? h : -h;
-    s_knob_slope = fx_div(knob_d() - d0, h);
-    s_knob_bumps++;
-    s_probed = 1;
-    plat_sfx(SFX_STEP);
-}
-
-static void do_train_step(void) {
-    int acc = s_need_zero && (s_gw1 != 0 || s_gw2 != 0 || s_gb != 0);
-    if (acc) {
-        s_piled = 1;
-        toast("YOU FORGOT TO ZERO GRAD");
-        plat_sfx(SFX_BAD);
-    } else {
-        plat_sfx(SFX_STEP);
-    }
-    train_backward(acc);
-    s_w1 -= fx_mul(s_eta, s_gw1);
-    s_w2 -= fx_mul(s_eta, s_gw2);
-    s_b -= fx_mul(s_eta, s_gb);
-    s_need_zero = 1;
-    s_steps++;
-    s_beat_t = 28;
-    train_forward();
-    if (s_hist_n < 40) {
-        s_hist[s_hist_n++] = s_loss;
-    } else {
-        int i;
-        for (i = 1; i < 40; i++) {
-            s_hist[i - 1] = s_hist[i];
-        }
-        s_hist[39] = s_loss;
-    }
-}
-
-static int start_is_help(void) {
-    return s_level != LV_STEP && s_level != LV_TRAIN;
-}
-
-static int select_is_help(void) {
-    return s_level == LV_STEP;
-}
-
-static void update_play(u16 k, u16 p) {
+static void cycle_op(Node *n) {
+    static const u8 ops[] = { OP_MUL, OP_ADD, OP_SUB, OP_TANH, OP_RELU };
     int i;
-    const Level *lv = &k_levels[s_level];
-
-    if (s_help) {
-        if (hit(k, p, KEY_A) || hit(k, p, KEY_B) || hit(k, p, KEY_START) || hit(k, p, KEY_SELECT)) {
-            s_help = 0;
-            plat_sfx(SFX_BLIP);
+    int at = 0;
+    for (i = 0; i < 5; i++) {
+        if (ops[i] == n->op) {
+            at = i;
+            break;
         }
-        return;
     }
+    n->op = ops[(at + 1) % 5];
+}
 
-    if (hit(k, p, KEY_B) && s_screen == SC_PLAY) {
-        s_screen = SC_SELECT;
-        return;
-    }
-    if (hit(k, p, KEY_START) && start_is_help()) {
-        s_help = 1;
+static void apply_focus(void) {
+    Foc *f = &g_foc[g_cur];
+    if (f->kind == FK_NODE) {
+        Node *n = &g_net.n[f->idx];
+        if (n->patch & PATCH_OP) {
+            cycle_op(n);
+        } else if (n->patch & PATCH_ACCUM) {
+            n->accum = (u8)(1 - n->accum);
+        } else if (n->patch & PATCH_PRESET) {
+            n->preset_i = (u8)((n->preset_i + 1) % n->preset_n);
+            n->data = n->preset[n->preset_i];
+        } else if (!g_run) {
+            g_tick = 0;
+            net_epoch(&g_net);
+            plat_sfx(SFX_STEP);
+            return;
+        } else {
+            return;
+        }
+        restart_run();
         plat_sfx(SFX_OK);
         return;
     }
-    if (hit(k, p, KEY_SELECT) && select_is_help()) {
-        s_help = 1;
+    if (f->kind == FK_ZERO) {
+        g_net.zero_grad = (u8)(1 - g_net.zero_grad);
+        restart_run();
         plat_sfx(SFX_OK);
         return;
     }
-
-    switch (lv->mode) {
-    case MD_PLOT:
-        if (hit(k, p, KEY_LEFT) || ((k & KEY_LEFT) && s_repeat > 14)) {
-            s_plot_x -= FX_ONE / 10;
-            s_repeat = 8;
-            if (s_probed) {
-                probe_plot();
-            }
-        }
-        if (hit(k, p, KEY_RIGHT) || ((k & KEY_RIGHT) && s_repeat > 14)) {
-            s_plot_x += FX_ONE / 10;
-            s_repeat = 8;
-            if (s_probed) {
-                probe_plot();
-            }
-        }
-        if (s_plot_x < -FX_FROM_INT(1)) {
-            s_plot_x = -FX_FROM_INT(1);
-        }
-        if (s_plot_x > FX_FROM_INT(3)) {
-            s_plot_x = FX_FROM_INT(3);
-        }
-        if (hit(k, p, KEY_A)) {
-            probe_plot();
-        }
-        break;
-    case MD_KNOBS:
-        if (hit(k, p, KEY_LEFT)) {
-            s_knob_i = (s_knob_i + 2) % 3;
-            plat_sfx(SFX_BLIP);
-        }
-        if (hit(k, p, KEY_RIGHT)) {
-            s_knob_i = (s_knob_i + 1) % 3;
-            plat_sfx(SFX_BLIP);
-        }
-        if (hit(k, p, KEY_UP) || hit(k, p, KEY_A)) {
-            bump_knob(1);
-        }
-        if (hit(k, p, KEY_DOWN) || hit(k, p, KEY_L)) {
-            bump_knob(-1);
-        }
-        break;
-    case MD_TANH:
-        if (hit(k, p, KEY_LEFT) || ((k & KEY_LEFT) && s_repeat > 10)) {
-            s_tn -= FX_ONE / 10;
-            s_repeat = 6;
-        }
-        if (hit(k, p, KEY_RIGHT) || ((k & KEY_RIGHT) && s_repeat > 10)) {
-            s_tn += FX_ONE / 10;
-            s_repeat = 6;
-        }
-        if (s_tn < -FX_FROM_INT(4)) {
-            s_tn = -FX_FROM_INT(4);
-        }
-        if (s_tn > FX_FROM_INT(4)) {
-            s_tn = FX_FROM_INT(4);
-        }
-        break;
-    case MD_GRAPH:
-        if (hit(k, p, KEY_LEFT)) {
-            move_cursor(-1, 0);
-        }
-        if (hit(k, p, KEY_RIGHT)) {
-            move_cursor(1, 0);
-        }
-        if (hit(k, p, KEY_UP)) {
-            move_cursor(0, -1);
-        }
-        if (hit(k, p, KEY_DOWN)) {
-            move_cursor(0, 1);
-        }
-        if (hit(k, p, KEY_A)) {
-            if (s_phase == PH_FWD) {
-                try_eval();
-            } else if (s_phase == PH_BACK) {
-                try_fire();
-            } else {
-                try_nudge(1);
-            }
-        }
-        if (hit(k, p, KEY_R) && s_phase == PH_NUDGE) {
-            try_nudge(1);
-        }
-        if (hit(k, p, KEY_L) && s_phase == PH_NUDGE) {
-            try_nudge(-1);
-        }
-        if (hit(k, p, KEY_SELECT) && s_phase == PH_BACK) {
-            toast("PROBE: BUMP EACH LEAF BY H");
-            for (i = 0; i < s_g.count; i++) {
-                if (s_g.n[i].leaf && s_g.n[i].armed) {
-                    fx ng = graph_numeric_grad(&s_g, (u8)i, FX_ONE / 16);
-                    if (fx_abs(ng - s_g.n[i].grad) <= FX_ONE / 4) {
-                        plat_sfx(SFX_OK);
-                    }
-                }
-            }
-        }
-        if (s_phase == PH_NUDGE && (hit(k, p, KEY_LEFT) || hit(k, p, KEY_RIGHT))) {
-            /* already moved cursor */
-        }
-        if (hit(k, p, KEY_START) && s_phase == PH_NUDGE) {
-            s_eta_i = (s_eta_i + 1) % 5;
-            s_eta = k_etas[s_eta_i];
-            toast("STEP SIZE CHANGED");
-        }
-        break;
-    case MD_TRAIN:
-        if (hit(k, p, KEY_LEFT)) {
-            if (s_eta_i > 0) {
-                s_eta_i--;
-                s_eta = k_etas[s_eta_i];
-            }
-        }
-        if (hit(k, p, KEY_RIGHT)) {
-            if (s_eta_i < 4) {
-                s_eta_i++;
-                s_eta = k_etas[s_eta_i];
-            }
-        }
-        if (hit(k, p, KEY_SELECT)) {
-            s_gw1 = s_gw2 = s_gb = 0;
-            s_need_zero = 0;
-            s_piled = 0;
-            toast("ZERO GRAD");
-            plat_sfx(SFX_OK);
-        }
-        if (hit(k, p, KEY_START) || hit(k, p, KEY_A)) {
-            do_train_step();
-        }
-        break;
-    default:
-        break;
+    if (f->kind == FK_LR) {
+        g_lr_i = (u8)((g_lr_i + 1) % g_nlr);
+        restart_run();
+        plat_sfx(SFX_OK);
+        return;
     }
-    check_win();
+    if (f->kind == FK_ORD && g_net.norder > 1) {
+        int i = f->idx;
+        int j = (i + 1) % g_net.norder;
+        u8 tmp = g_net.back[i];
+        g_net.back[i] = g_net.back[j];
+        g_net.back[j] = tmp;
+        restart_run();
+        plat_sfx(SFX_OK);
+    }
+}
+
+static void spawn_pulses(void) {
+    int i;
+    build_vis_edges();
+    g_npulse = 0;
+    for (i = 0; i < g_nve && g_npulse + 1 < 40; i++) {
+        g_pulse[g_npulse].a = g_ve_a[i];
+        g_pulse[g_npulse].b = g_ve_b[i];
+        g_pulse[g_npulse].t = (u8)((i * 5) & 15);
+        g_pulse[g_npulse].back = 0;
+        g_npulse++;
+        g_pulse[g_npulse].a = g_ve_a[i];
+        g_pulse[g_npulse].b = g_ve_b[i];
+        g_pulse[g_npulse].t = (u8)((i * 5) & 15);
+        g_pulse[g_npulse].back = 1;
+        g_npulse++;
+    }
+}
+
+static void after_epoch(void) {
+    spawn_pulses();
+    if (lesson_ok() && !g_net.boom && g_net.loss_now < k_goal[g_level]) {
+        g_streak++;
+    } else {
+        g_streak = 0;
+    }
+    if (g_streak >= 2 && g_screen == SC_PLAY) {
+        g_last_patches = count_patches();
+        g_last_epochs = g_net.epoch;
+        g_last_rank = rank_of(g_last_patches, g_last_epochs);
+        g_rank[g_level] = (u8)g_last_rank;
+        g_cleared = (u16)(g_cleared | (1u << g_level));
+        g_run = 0;
+        g_screen = SC_RANK;
+        plat_sfx(SFX_WIN);
+    } else if (g_net.boom) {
+        plat_sfx(SFX_BAD);
+    }
 }
 
 static void draw_hud(void) {
-    const char *ctrls = "B LAB";
-    refresh_coach();
-    gfx_rect(0, 0, SCREEN_W, 20, C_NAVY);
-    gfx_rect(0, 136, SCREEN_W, 24, C_NAVY);
-    gfx_hline(0, 19, SCREEN_W, C_GOLD_DIM);
-    gfx_hline(0, 136, SCREEN_W, C_GOLD_DIM);
-    gfx_text(4, 1, k_levels[s_level].name, C_TITLE);
-    gfx_text(4, 10, "GOAL", C_MUTED);
-    gfx_text(40, 10, k_levels[s_level].goal, C_GOLD);
-    gfx_text(4, 138, s_coach, C_GOLD);
-    switch (k_levels[s_level].mode) {
-    case MD_PLOT:
-        ctrls = "A PROBE  PAD MOVE  ST NOTE";
-        break;
-    case MD_KNOBS:
-        ctrls = "A/UP +  DOWN -  ST NOTE";
-        break;
-    case MD_TANH:
-        ctrls = "PAD NUDGE N  ST NOTE";
-        break;
-    case MD_GRAPH:
-        if (s_phase == PH_FWD) {
-            ctrls = "A EVAL  PAD MOVE  ST NOTE";
-        } else if (s_phase == PH_BACK) {
-            ctrls = "A FIRE  SEL CHECK  ST NOTE";
-        } else {
-            ctrls = "A NUDGE  ST SIZE  SEL NOTE";
-        }
-        break;
-    case MD_TRAIN:
-        ctrls = "A/ST STEP  SEL ZERO  PAD ETA";
-        break;
-    default:
-        break;
-    }
-    gfx_text(4, 150, ctrls, C_MUTED);
+    gfx_rect(0, 0, SCREEN_W, 16, C_NAVY);
+    gfx_hline(0, 16, SCREEN_W, C_GOLD_DIM);
+    gfx_text(2, 4, k_name[g_level], C_TITLE);
+    gfx_text(120, 4, g_net.zero_grad ? "ZR" : "Z!", g_net.zero_grad ? C_GOOD : C_BAD);
+    gfx_text(148, 4, "LR", C_MUTED);
+    gfx_fx(164, 4, g_net.lr, C_GOLD);
+    gfx_text(210, 4, g_fast ? "4X" : "1X", C_INK);
 }
 
-static void fmt_trim(fx v, char *buf) {
-    char *dot;
-    fx_fmt(v, buf);
-    dot = buf;
-    while (*dot && *dot != '.') {
-        dot++;
+static u8 node_col(const Node *n, int on) {
+    if (on) {
+        return C_GOLD;
     }
-    if (*dot == '.') {
-        char *p = dot;
-        while (*p) {
-            p++;
-        }
-        while (p > dot + 1 && p[-1] == '0') {
-            p--;
-            *p = 0;
-        }
-        if (p > dot && p[-1] == '.') {
-            p[-1] = 0;
-        }
+    if (n->faults & (FAULT_DEAD | FAULT_BOOM)) {
+        return C_BAD;
     }
+    if (n->faults & FAULT_SAT) {
+        return C_MARK;
+    }
+    if (n->faults & FAULT_DROP) {
+        return C_GATE;
+    }
+    if (n->faults & FAULT_STALE) {
+        return C_ORANGE;
+    }
+    if (n->patch) {
+        return C_DATA;
+    }
+    return C_WIRE;
 }
 
-static void edge_ends(const Node *n, int ci, int *x0, int *y0, int *x1, int *y1) {
-    const Node *ch = &s_g.n[n->child[ci]];
-    int spread = 0;
-    int same_row;
-    if (n->nchild == 2 && n->child[0] == n->child[1]) {
-        spread = ci == 0 ? -10 : 10;
-    }
-    same_row = n->y + 6 > ch->y && ch->y + 6 > n->y;
-    if (same_row) {
-        *y0 = ch->y + NODE_H / 2;
-        *y1 = n->y + NODE_H / 2;
-        if (ch->x + spread <= n->x) {
-            *x0 = ch->x + NODE_W;
-            *x1 = n->x;
-        } else {
-            *x0 = ch->x;
-            *x1 = n->x + NODE_W;
-        }
-        return;
-    }
-    *x0 = ch->x + NODE_W / 2 + spread;
-    *y0 = ch->y + NODE_H - 1;
-    *x1 = n->x + NODE_W / 2 + spread;
-    *y1 = n->y + 1;
-}
-
-static void factor_label(const Node *n, int ci, char *buf) {
-    if (n->op == OP_ADD) {
-        cpy(buf, "+1", 12);
-        return;
-    }
-    if (n->op == OP_TANH) {
-        fx gate = FX_ONE - fx_mul(n->data, n->data);
-        buf[0] = '*';
-        fmt_trim(gate, buf + 1);
-        return;
-    }
-    if (n->op == OP_MUL && n->nchild == 2) {
-        buf[0] = '*';
-        fmt_trim(s_g.n[n->child[ci ^ 1]].data, buf + 1);
-        return;
-    }
-    buf[0] = 0;
-}
-
-static void draw_factor_tags(int node_i, u8 col) {
-    const Node *n;
-    int c;
-    if (node_i < 0 || node_i >= s_g.count) {
-        return;
-    }
-    n = &s_g.n[node_i];
-    if (n->op == OP_LEAF) {
-        return;
-    }
-    for (c = 0; c < n->nchild; c++) {
-        int x0, y0, x1, y1, mx, my;
-        char lab[12];
-        edge_ends(n, c, &x0, &y0, &x1, &y1);
-        factor_label(n, c, lab);
-        if (!lab[0]) {
-            continue;
-        }
-        mx = (x0 + x1) / 2 + 3;
-        my = (y0 + y1) / 2 - 8;
-        if (y0 > y1 - 8 && y0 < y1 + 8) {
-            int lw = gfx_text_w(lab);
-            mx = (x0 + x1) / 2 - lw / 2;
-            my = n->y - 10;
-        }
-        if (my < 22) {
-            my = 22;
-        }
-        if (mx < 2) {
-            mx = 2;
-        }
-        if (mx > 188) {
-            mx = 188;
-        }
-        gfx_label(mx, my, lab, col, C_NAVY);
-    }
-}
-
-static void draw_node(int i) {
-    Node *n = &s_g.n[i];
-    int x = n->x;
-    int y = n->y;
-    int sel = (i == s_cursor);
-    u8 face = n->leaf ? (n->frozen ? C_FROZEN_FACE : C_LEAF_FACE) : C_FACE;
-    u8 edge = C_WIRE;
-    u8 tab = C_GOLD_DIM;
-    if (n->leaf) {
-        tab = n->frozen ? C_MUTED : C_GOLD;
-    }
-    if (s_flash_t && i == s_flash_i) {
-        edge = C_WHITE;
-    } else if (sel) {
-        edge = C_GOLD;
-    } else if (n->armed && n->op != OP_LEAF && !n->fired) {
-        edge = ((s_frame >> 3) & 1) ? C_ORANGE : C_GOLD;
-    } else if (n->fired && n->op != OP_LEAF) {
-        edge = C_GRAD_DIM;
-    } else if (s_phase == PH_NUDGE && n->leaf && !n->frozen) {
-        if (n->grad > 0) {
-            edge = C_GOOD;
-        } else if (n->grad < 0) {
-            edge = C_GRAD;
-        }
-    }
-    gfx_rect(x + 2, y + 2, NODE_W, NODE_H, C_SHADOW);
-    gfx_rect(x, y, NODE_W, NODE_H, face);
-    gfx_rect(x, y, 4, 9, tab);
-    gfx_hline(x, y, NODE_W, C_HI);
-    gfx_frame(x, y, NODE_W, NODE_H, edge);
-    if (sel) {
-        gfx_frame(x - 1, y - 1, NODE_W + 2, NODE_H + 2, C_GOLD);
-    }
-    gfx_text(x + 6, y + 1, n->label, n->frozen ? C_MUTED : C_INK);
-    if (n->ready) {
-        gfx_fx(x + 2, y + 9, n->data, C_DATA);
-    } else {
-        gfx_text(x + 2, y + 9, "?", C_MUTED);
-    }
-    if (n->armed || n->grad) {
-        gfx_fx(x + 2, y + 17, n->grad, C_GRAD);
-    } else if (s_phase == PH_BACK) {
-        gfx_text(x + 2, y + 17, "...", C_GRAD_DIM);
-    }
+static void node_center(const Node *n, int *x, int *y) {
+    *x = n->x + 12;
+    *y = n->y + 6;
 }
 
 static void draw_wires(void) {
-    int i, c;
-    for (i = 0; i < s_g.count; i++) {
-        Node *n = &s_g.n[i];
-        for (c = 0; c < n->nchild; c++) {
-            int x0, y0, x1, y1;
-            u8 col = C_WIRE;
-            const Node *ch = &s_g.n[n->child[c]];
-            edge_ends(n, c, &x0, &y0, &x1, &y1);
-            if (s_flash_t && i == s_flash_i) {
-                col = C_WIRE_ON;
-            } else if (n->fired) {
-                col = C_GRAD_DIM;
-            } else if (i == s_cursor && s_phase == PH_BACK) {
-                col = C_GOLD;
-            } else if (ch->ready && s_phase == PH_FWD) {
-                col = C_DATA_DIM;
-            }
-            gfx_line(x0 + 1, y0 + 1, x1 + 1, y1 + 1, C_SHADOW);
-            gfx_line(x0, y0, x1, y1, col);
-            if (s_spark_t > 0 && i == s_spark_i) {
-                int u = 36 - s_spark_t;
-                int sx = x1 + (x0 - x1) * u / 36;
-                int sy = y1 + (y0 - y1) * u / 36;
-                gfx_diamond(sx, sy, 2, C_WHITE);
-            }
+    int i;
+    build_vis_edges();
+    for (i = 0; i < g_nve; i++) {
+        int x0, y0, x1, y1;
+        node_center(&g_net.n[g_ve_a[i]], &x0, &y0);
+        node_center(&g_net.n[g_ve_b[i]], &x1, &y1);
+        gfx_line(x0, y0, x1, y1, C_WIRE);
+    }
+}
+
+static void draw_pulses(void) {
+    int i;
+    if (g_overlay == OV_DIAG) {
+        return;
+    }
+    for (i = 0; i < g_npulse; i++) {
+        Pulse *p = &g_pulse[i];
+        Node *a = &g_net.n[p->a];
+        Node *b = &g_net.n[p->b];
+        int x0, y0, x1, y1, x, y;
+        int t = p->t;
+        if (p->back && g_overlay == OV_FWD) {
+            continue;
+        }
+        if (!p->back && g_overlay == OV_BACK) {
+            continue;
+        }
+        if (t > 16) {
+            continue;
+        }
+        node_center(a, &x0, &y0);
+        node_center(b, &x1, &y1);
+        if (p->back) {
+            x = x1 + (x0 - x1) * t / 16;
+            y = y1 + (y0 - y1) * t / 16;
+            gfx_diamond(x, y, 2, C_ORANGE);
+        } else {
+            x = x0 + (x1 - x0) * t / 16;
+            y = y0 + (y1 - y0) * t / 16;
+            gfx_diamond(x, y, 2, C_PLOT);
         }
     }
 }
 
-static fx formula_slope(fx x) {
-    if (s_plot_kind) {
-        return fx_mul(FX_FROM_INT(6), x) - FX_FROM_INT(4);
+static void draw_nodes(void) {
+    int i;
+    for (i = 0; i < g_net.count; i++) {
+        Node *n = &g_net.n[i];
+        int on;
+        int bw;
+        if (!visible(n)) {
+            continue;
+        }
+        on = g_foc[g_cur].kind == FK_NODE && g_foc[g_cur].idx == i;
+        gfx_rect(n->x, n->y, 26, 14, n->op == OP_PARAM ? C_BOX_ON : C_FACE);
+        gfx_frame(n->x, n->y, 26, 14, (on && !n->faults) ? C_GOLD : node_col(n, 0));
+        gfx_text(n->x + 2, n->y + 3, n->name, on ? C_GOLD : (n->locked ? C_MUTED : C_INK));
+        bw = fx_abs(n->grad) >> (FX_SHIFT - 3);
+        if (bw > 22) {
+            bw = 22;
+        }
+        if (bw > 0) {
+            gfx_hline(n->x + 2, n->y + 12, bw, C_ORANGE);
+        }
     }
-    return FX_FROM_INT(2);
 }
 
-static int mapx(fx x) {
-    fx t = fx_div(x + FX_FROM_INT(1), FX_FROM_INT(4));
-    int s = 16 + fx_to_int(fx_mul(t, FX_FROM_INT(200)));
-    if (s < 16) {
-        s = 16;
+static void draw_order(void) {
+    int i;
+    if (!g_order_edit) {
+        return;
     }
-    if (s > 216) {
-        s = 216;
+    gfx_text(4, 92, "ORD", C_MUTED);
+    for (i = 0; i < g_net.norder; i++) {
+        int on = g_foc[g_cur].kind == FK_ORD && g_foc[g_cur].idx == i;
+        u8 col = net_back_ok(&g_net) ? C_GOOD : C_BAD;
+        gfx_text(36 + i * 16, 92, g_net.n[g_net.back[i]].name, on ? C_GOLD : col);
     }
-    return s;
 }
 
-static int mapy(fx f) {
-    fx lo = s_plot_kind ? FX_FROM_INT(2) : FX_FROM_INT(-4);
-    fx t = fx_div(f - lo, FX_FROM_INT(20));
-    int s = 132 - fx_to_int(fx_mul(t, FX_FROM_INT(76)));
-    if (s < 58) {
-        s = 58;
+static void refresh_plot(void) {
+    int x;
+    int y;
+    g_plot_w = g_fit && g_net.two_d ? 28 : 40;
+    g_plot_h = g_fit && g_net.two_d ? 24 : 1;
+    if (g_fit && g_net.two_d) {
+        for (y = 0; y < g_plot_h; y++) {
+            for (x = 0; x < g_plot_w; x++) {
+                fx px = -FX_FROM_INT(2) + fx_div(FX_FROM_INT(x * 4), FX_FROM_INT(g_plot_w));
+                fx py = FX_FROM_INT(2) - fx_div(FX_FROM_INT(y * 4), FX_FROM_INT(g_plot_h));
+                fx v = net_peek(&g_net, px, py);
+                g_plot[y * g_plot_w + x] = v >= 0 ? C_DATA_DIM : C_GRAD_DIM;
+            }
+        }
     }
-    if (s > 124) {
-        s = 124;
-    }
-    return s;
+    g_plot_age = 0;
 }
 
 static void draw_plot(void) {
-    fx x;
-    int px = -1, py = 0;
-    gfx_text(6, 22, s_plot_kind ? "F=3X*X-4X+5" : "F=2X", C_TITLE);
-    if (s_probed && !s_plot_kind) {
-        gfx_text(88, 22, "DF", C_GRAD);
-        gfx_fx(112, 22, s_plot_df, C_GRAD);
-        gfx_text(168, 22, "H", C_GOLD);
-        gfx_fx(184, 22, s_plot_h, C_GOLD);
-    } else if (s_probed) {
-        gfx_text(128, 22, "6X-4", C_GOLD);
-        gfx_fx(176, 22, formula_slope(s_plot_x), C_GOLD);
-    }
-    gfx_text(6, 34, "X", C_INK);
-    gfx_fx(20, 34, s_plot_x, C_GOLD);
-    gfx_text(72, 34, "F", C_INK);
-    gfx_fx(86, 34, f_of(s_plot_x), C_DATA);
-    if (s_probed) {
-        gfx_text(148, 34, "S", C_GRAD);
-        gfx_fx(164, 34, s_plot_slope, C_GRAD);
-    }
-    gfx_rect(16, 58, 208, 68, C_NAVY);
-    gfx_frame(16, 58, 208, 68, C_WIRE);
-    gfx_hline(16, 124, 208, C_PANEL);
-    gfx_vline(16, 58, 66, C_PANEL);
-    if (!s_plot_kind) {
-        gfx_hline(17, mapy(0), 206, C_GRID);
-    }
-    for (x = -FX_FROM_INT(1); x <= FX_FROM_INT(3); x += FX_ONE / 16) {
-        int sx = mapx(x);
-        int sy = mapy(f_of(x));
-        if (px >= 0) {
-            gfx_line(px, py, sx, sy, C_PLOT_DIM);
-            gfx_line(px, py - 1, sx, sy - 1, C_PLOT);
+    int x0 = 152;
+    int y0 = 22;
+    int w = 84;
+    int h = 88;
+    gfx_rect(x0, y0, w, h, C_NAVY);
+    gfx_frame(x0, y0, w, h, C_WIRE);
+    if (g_fit && g_net.two_d) {
+        int x, y, s;
+        if (g_plot_age > 8 || g_plot_w != 28) {
+            refresh_plot();
         }
-        px = sx;
-        py = sy;
-    }
-    {
-        int sx = mapx(s_plot_x);
-        int sy = mapy(f_of(s_plot_x));
-        if (s_probed) {
-            fx span = FX_ONE;
-            int dir = s_plot_x > FX_FROM_INT(2) ? -1 : 1;
-            fx x2 = s_plot_x + dir * span;
-            int x1 = mapx(x2);
-            int y1 = mapy(f_of(x2));
-            gfx_line(sx, sy, x1, sy, C_GOLD);
-            gfx_line(x1, sy, x1, y1, C_GRAD);
-            gfx_line(sx, sy, x1, y1, C_WHITE);
-        }
-        gfx_diamond(sx, sy, 3, C_MARK);
-    }
-}
-
-static int meter_x(fx d) {
-    fx t = fx_div(d + FX_FROM_INT(8), FX_FROM_INT(20));
-    int px = 16 + fx_to_int(fx_mul(t, FX_FROM_INT(208)));
-    if (px < 16) {
-        px = 16;
-    }
-    if (px > 222) {
-        px = 222;
-    }
-    return px;
-}
-
-static void draw_knobs(void) {
-    const char *names[3] = { "A", "B", "C" };
-    const char *part[3] = { "DD/DA=B", "DD/DB=A", "DD/DC=1" };
-    fx d = knob_d();
-    int i;
-    int zero = meter_x(0);
-    int mark = meter_x(d);
-    gfx_text(8, 22, "D=A*B+C", C_TITLE);
-    gfx_fx(80, 22, d, d <= 0 ? C_GOOD : C_DATA);
-    if (s_probed) {
-        gfx_text(144, 22, "S", C_GRAD);
-        gfx_fx(160, 22, s_knob_slope, C_GRAD);
-    }
-    gfx_rect(16, 36, zero - 16, 8, C_DATA_DIM);
-    gfx_rect(zero, 36, 224 - zero, 8, C_PANEL);
-    gfx_frame(16, 36, 208, 8, C_WIRE);
-    gfx_vline(zero, 33, 14, C_GOLD);
-    gfx_diamond(mark, 39, 3, d <= 0 ? C_GOOD : C_MARK);
-    gfx_text(zero - 4, 46, "0", C_GOLD);
-    for (i = 0; i < 3; i++) {
-        int x = 8 + i * 78;
-        int on = i == s_knob_i;
-        gfx_panel(x, 60, 72, 70, on ? C_BOX_ON : C_BOX);
-        if (on) {
-            gfx_frame(x, 60, 72, 70, C_GOLD);
-        }
-        gfx_text(x + 8, 66, names[i], C_TITLE);
-        gfx_fx(x + 8, 80, s_knob[i], C_DATA);
-        if (on) {
-            gfx_text(x + 4, 96, part[i], C_GOLD);
-        }
-    }
-}
-
-static void draw_tanh(void) {
-    fx o = fx_tanh(s_tn);
-    fx gate = FX_ONE - fx_mul(o, o);
-    int i;
-    int bar;
-    gfx_text(6, 22, "O=TANH(N)", C_TITLE);
-    gfx_text(88, 22, "N", C_INK);
-    gfx_fx(104, 22, s_tn, C_GOLD);
-    gfx_text(160, 22, "O", C_DATA);
-    gfx_fx(176, 22, o, C_DATA);
-    gfx_text(6, 34, "GATE", C_GATE);
-    gfx_fx(48, 34, gate, C_GATE);
-    gfx_text(112, 34, "WANT 0.50", s_tstage ? C_GOLD : C_MUTED);
-    gfx_rect(16, 46, 208, 10, C_PANEL);
-    bar = fx_to_int(fx_mul(gate, FX_FROM_INT(208)));
-    if (bar < 0) {
-        bar = 0;
-    }
-    if (bar > 208) {
-        bar = 208;
-    }
-    gfx_rect(16, 46, bar, 10, C_GATE);
-    gfx_frame(16, 46, 208, 10, C_WIRE);
-    {
-        int half = 16 + 104;
-        gfx_vline(half, 44, 14, C_GOLD);
-    }
-    gfx_rect(16, 64, 208, 66, C_NAVY);
-    gfx_frame(16, 64, 208, 66, C_WIRE);
-    gfx_hline(16, 128, 208, C_PANEL);
-    for (i = 0; i <= 206; i++) {
-        fx nx = -FX_FROM_INT(4) + fx_div(FX_FROM_INT(i) * 8, FX_FROM_INT(206));
-        fx oy = fx_tanh(nx);
-        fx gy = FX_ONE - fx_mul(oy, oy);
-        int sy = 128 - fx_to_int(fx_mul(oy + FX_ONE, FX_FROM_INT(30)));
-        int gyx = 128 - fx_to_int(fx_mul(gy, FX_FROM_INT(60)));
-        gfx_plot(17 + i, sy, C_PLOT);
-        gfx_plot(17 + i, sy - 1, C_PLOT);
-        gfx_plot(17 + i, gyx, C_GATE);
-    }
-    {
-        int sx = 17 + fx_to_int(fx_div(s_tn + FX_FROM_INT(4), FX_FROM_INT(8)) * 206);
-        int sy = 128 - fx_to_int(fx_mul(o + FX_ONE, FX_FROM_INT(30)));
-        if (sx < 17) {
-            sx = 17;
-        }
-        if (sx > 222) {
-            sx = 222;
-        }
-        gfx_vline(sx, 66, 60, C_GOLD_DIM);
-        gfx_diamond(sx, sy, 3, C_MARK);
-    }
-}
-
-static int fit_x(fx v) {
-    fx t = fx_div(v + (FX_FROM_INT(1) + FX_HALF), FX_FROM_INT(3));
-    int x = 108 + fx_to_int(fx_mul(t, FX_FROM_INT(120)));
-    if (x < 108) {
-        x = 108;
-    }
-    if (x > 228) {
-        x = 228;
-    }
-    return x;
-}
-
-static void draw_train(void) {
-    const char *beats[4] = { "FWD", "ZERO", "BACK", "STEP" };
-    int hot = 3;
-    int i;
-    char num[8];
-    int p = 0;
-    int nsteps = s_steps;
-    if (s_piled || s_need_zero) {
-        hot = 1;
-    }
-    if (s_beat_t > 0 && !s_piled) {
-        int u = 28 - s_beat_t;
-        hot = u < 10 ? 0 : (u < 18 ? 2 : 3);
-    }
-    gfx_text(4, 22, "LOSS", C_GRAD);
-    gfx_fx(40, 22, s_loss, s_piled ? C_BAD : C_GRAD);
-    gfx_text(104, 22, "ETA", C_GOLD);
-    gfx_fx(132, 22, s_eta, C_GOLD);
-    if (nsteps == 0) {
-        num[p++] = '0';
-    } else {
-        char tmp[8];
-        int t = 0;
-        while (nsteps && t < 6) {
-            tmp[t++] = (char)('0' + (nsteps % 10));
-            nsteps /= 10;
-        }
-        while (t) {
-            num[p++] = tmp[--t];
-        }
-    }
-    num[p] = 0;
-    gfx_text(188, 22, "#", C_MUTED);
-    gfx_text(200, 22, num, C_INK);
-    for (i = 0; i < 4; i++) {
-        int x = 4 + i * 58;
-        int on = i == hot;
-        u8 face = C_BOX;
-        if (on && i == 1 && (s_piled || s_need_zero)) {
-            face = C_BAD;
-        } else if (on) {
-            face = C_BOX_ON;
-        }
-        gfx_panel(x, 34, 54, 14, face);
-        gfx_text(x + (i == 0 ? 15 : 11), 37, beats[i], on ? C_WHITE : C_MUTED);
-    }
-    gfx_text(4, 52, "W1", C_INK);
-    gfx_fx(24, 52, s_w1, C_DATA);
-    gfx_text(80, 52, "W2", C_INK);
-    gfx_fx(100, 52, s_w2, C_DATA);
-    gfx_text(156, 52, "B", C_INK);
-    gfx_fx(172, 52, s_b, C_DATA);
-    if (s_piled) {
-        gfx_text(4, 62, "GRADS STILL STACKED", C_BAD);
-    }
-    for (i = 0; i < 4; i++) {
-        int y = 74 + i * 10;
-        int xt = fit_x(k_ys[i]);
-        int xp = fit_x(s_pred[i]);
-        gfx_fx(2, y, k_xs[i][0], C_MUTED);
-        gfx_fx(46, y, k_xs[i][1], C_MUTED);
-        gfx_hline(108, y + 4, 120, C_PANEL);
-        gfx_vline(xt, y + 1, 7, C_GOLD);
-        gfx_diamond(xp, y + 4, 2, C_DATA);
-    }
-    gfx_rect(8, 116, 224, 16, C_PANEL);
-    gfx_frame(8, 116, 224, 16, C_WIRE);
-    if (s_hist_n > 0) {
-        fx peak = FX_ONE;
-        int i2;
-        for (i2 = 0; i2 < s_hist_n; i2++) {
-            if (s_hist[i2] > peak) {
-                peak = s_hist[i2];
+        for (y = 0; y < 24; y++) {
+            for (x = 0; x < 28; x++) {
+                gfx_rect(x0 + 2 + x * 3, y0 + 4 + y * 3, 3, 3, g_plot[y * 28 + x]);
             }
         }
-        for (i2 = 1; i2 < s_hist_n; i2++) {
-            int x0 = 12 + (i2 - 1) * 210 / (s_hist_n > 1 ? s_hist_n : 1);
-            int x1 = 12 + i2 * 210 / (s_hist_n > 1 ? s_hist_n : 1);
-            int y0 = 130 - fx_to_int(fx_mul(fx_div(s_hist[i2 - 1], peak), FX_FROM_INT(12)));
-            int y1 = 130 - fx_to_int(fx_mul(fx_div(s_hist[i2], peak), FX_FROM_INT(12)));
-            gfx_line(x0, y0, x1, y1, s_piled ? C_BAD : C_GRAD);
+        for (s = 0; s < g_net.ns; s++) {
+            Sample *sm = &g_net.sample[s];
+            int sx = x0 + 2 + fx_to_int(fx_mul(sm->x0 + FX_FROM_INT(2), FX_FROM_INT(21)));
+            int sy = y0 + 4 + fx_to_int(fx_mul(FX_FROM_INT(2) - sm->x1, FX_FROM_INT(18)));
+            gfx_diamond(sx, sy, 2, sm->y >= 0 ? C_GOLD : C_WHITE);
         }
-        if (s_hist_n == 1) {
-            int y = 130 - fx_to_int(fx_mul(fx_div(s_hist[0], peak), FX_FROM_INT(12)));
-            gfx_diamond(16, y, 2, C_GRAD);
-        }
+        gfx_text(x0 + 4, y0 + h - 10, "BOUND", C_MUTED);
+        return;
     }
+    if (g_fit) {
+        int i;
+        int prevx = -1;
+        int prevy = 0;
+        fx peak = FX_ONE;
+        (void)peak;
+        for (i = 0; i < 40; i++) {
+            fx xv = -FX_FROM_INT(2) + fx_div(FX_FROM_INT(i), FX_FROM_INT(10));
+            fx pv = net_peek(&g_net, xv, 0);
+            int sx = x0 + 4 + i * 2;
+            int sy = y0 + h / 2 - fx_to_int(fx_mul(pv, FX_FROM_INT(24)));
+            if (sy < y0 + 2) {
+                sy = y0 + 2;
+            }
+            if (sy > y0 + h - 4) {
+                sy = y0 + h - 4;
+            }
+            if (prevx >= 0) {
+                gfx_line(prevx, prevy, sx, sy, C_PLOT);
+            }
+            prevx = sx;
+            prevy = sy;
+        }
+        for (i = 0; i < g_net.ns; i++) {
+            int sx = x0 + 4 + fx_to_int(fx_mul(g_net.sample[i].x0 + FX_FROM_INT(2), FX_FROM_INT(20)));
+            int sy = y0 + h / 2 - fx_to_int(fx_mul(g_net.sample[i].y, FX_FROM_INT(24)));
+            gfx_diamond(sx, sy, 2, C_GOLD);
+        }
+        gfx_text(x0 + 4, y0 + 2, "FIT", C_MUTED);
+        return;
+    }
+    {
+        int i;
+        fx peak = FX_ONE / 10;
+        for (i = 0; i < g_net.hist_n; i++) {
+            if (g_net.hist[i] > peak) {
+                peak = g_net.hist[i];
+            }
+        }
+        for (i = 1; i < g_net.hist_n; i++) {
+            int xa = x0 + 4 + (i - 1) * (w - 8) / (g_net.hist_n > 1 ? g_net.hist_n : 1);
+            int xb = x0 + 4 + i * (w - 8) / (g_net.hist_n > 1 ? g_net.hist_n : 1);
+            int ya = y0 + h - 8 - fx_to_int(fx_mul(fx_div(g_net.hist[i - 1], peak), FX_FROM_INT(h - 16)));
+            int yb = y0 + h - 8 - fx_to_int(fx_mul(fx_div(g_net.hist[i], peak), FX_FROM_INT(h - 16)));
+            gfx_line(xa, ya, xb, yb, g_net.boom ? C_BAD : C_GRAD);
+        }
+        gfx_text(x0 + 4, y0 + 2, "LOSS", C_MUTED);
+        gfx_fx(x0 + 4, y0 + 12, g_net.loss_now, C_GRAD);
+    }
+}
+
+static void draw_inspector(void) {
+    Foc *f = &g_foc[g_cur];
+    gfx_rect(0, 116, SCREEN_W, 22, C_NAVY);
+    gfx_hline(0, 116, SCREEN_W, C_GOLD_DIM);
+    if (f->kind == FK_NODE) {
+        Node *n = &g_net.n[f->idx];
+        gfx_text(4, 120, n->name, C_TITLE);
+        gfx_text(32, 120, op_name(n->op), C_GOLD);
+        gfx_text(64, 120, "D", C_MUTED);
+        gfx_fx(76, 120, n->data, C_DATA);
+        gfx_text(124, 120, "G", C_MUTED);
+        gfx_fx(136, 120, n->grad, C_ORANGE);
+        if (n->patch & PATCH_ACCUM) {
+            gfx_text(188, 120, n->accum ? "+=" : "=", n->accum ? C_GOOD : C_BAD);
+        } else if (!n->accum && (n->faults & FAULT_DROP)) {
+            gfx_text(188, 120, "=", C_BAD);
+        }
+        if (n->patch & PATCH_PRESET) {
+            gfx_text(4, 130, "A CYCLES START WEIGHT", C_MUTED);
+        } else if (n->patch & PATCH_OP) {
+            gfx_text(4, 130, "A CYCLES THE GATE", C_MUTED);
+        } else if (n->patch & PATCH_ACCUM) {
+            gfx_text(4, 130, "A TOGGLES = AND +=", C_MUTED);
+        } else {
+            gfx_text(4, 130, g_run ? "LOCKED" : "A STEPS ONE EPOCH", C_MUTED);
+        }
+        return;
+    }
+    if (f->kind == FK_ZERO) {
+        gfx_text(4, 120, g_net.zero_grad ? "ZERO GRAD ON" : "ZERO GRAD OFF", g_net.zero_grad ? C_GOOD : C_BAD);
+        gfx_text(4, 130, "A TOGGLES CLEARING GRAD", C_MUTED);
+        return;
+    }
+    if (f->kind == FK_LR) {
+        gfx_text(4, 120, "LEARNING RATE", C_GOLD);
+        gfx_fx(120, 120, g_net.lr, C_INK);
+        gfx_text(4, 130, "A CYCLES THE STEP SIZE", C_MUTED);
+        return;
+    }
+    gfx_text(4, 120, net_back_ok(&g_net) ? "ORDER OK" : "ORDER STALE", net_back_ok(&g_net) ? C_GOOD : C_BAD);
+    gfx_text(4, 130, "A SWAPS WITH THE NEXT", C_MUTED);
+}
+
+static const char *coach(void) {
+    if (g_net.boom) {
+        return "OFF THE CHART";
+    }
+    if (!lesson_ok()) {
+        return k_why[g_level];
+    }
+    if (g_net.loss_now < k_goal[g_level]) {
+        return "HOLDING. STAY ON IT";
+    }
+    return "FIXED. RUN IT IN";
 }
 
 static void draw_play(void) {
-    draw_hud();
-    switch (k_levels[s_level].mode) {
-    case MD_PLOT:
-        draw_plot();
-        break;
-    case MD_KNOBS:
-        draw_knobs();
-        break;
-    case MD_TANH:
-        draw_tanh();
-        break;
-    case MD_GRAPH:
-        draw_wires();
-        {
-            int i;
-            for (i = 0; i < s_g.count; i++) {
-                draw_node(i);
-            }
+    char ep[12];
+    gfx_rect(0, 18, 150, 98, C_BG);
+    draw_wires();
+    draw_pulses();
+    draw_nodes();
+    draw_order();
+    draw_plot();
+    draw_inspector();
+    gfx_text(4, 142, coach(), C_GOLD);
+    gfx_text(4, 152, "A ACT  B RESET  ST RUN", C_MUTED);
+    gfx_text(196, 142, "E", C_MUTED);
+    {
+        int n = g_net.epoch;
+        int p = 0;
+        char tmp[8];
+        int t = 0;
+        if (n == 0) {
+            ep[p++] = '0';
         }
-        if (s_phase == PH_BACK && s_g.n[s_cursor].op != OP_LEAF) {
-            draw_factor_tags(s_cursor, C_GOLD);
+        while (n && t < 6) {
+            tmp[t++] = (char)('0' + n % 10);
+            n /= 10;
         }
-        if (s_spark_t > 0) {
-            draw_factor_tags(s_spark_i, C_WHITE);
+        while (t) {
+            ep[p++] = tmp[--t];
         }
-        break;
-    case MD_TRAIN:
-        draw_train();
-        break;
-    default:
-        break;
+        ep[p] = 0;
     }
-    if (s_help) {
-        const Level *lv = &k_levels[s_level];
-        int i;
-        gfx_panel(10, 22, 220, 112, C_NAVY);
-        gfx_frame(10, 22, 220, 112, C_GOLD);
-        gfx_center(28, "WHY THIS LAB", C_MUTED);
-        gfx_center(40, lv->why, C_GOLD);
-        for (i = 0; i < 4; i++) {
-            gfx_center(56 + i * 12, lv->line[i], C_INK);
-        }
-        gfx_center(116, "A CLOSES", C_MUTED);
-    }
+    gfx_text(208, 142, ep, C_INK);
 }
 
 static void draw_title(void) {
-    int xs[3] = { 86, 120, 154 };
-    const char *glyph = "+*L";
-    int y = 90;
-    int i;
-    char one[2];
-    gfx_center(22, "MICROGRAD", C_TITLE);
-    gfx_center(38, "ZERO TO HERO", C_GOLD);
-    gfx_center(54, "NUDGE. FIRE. TRAIN.", C_INK);
-    gfx_center(68, "A LAB FOR BACKPROP", C_MUTED);
-    for (i = 0; i < 2; i++) {
-        gfx_line(xs[i] + 18, y + 7, xs[i + 1], y + 7, C_WIRE);
-    }
-    one[1] = 0;
-    for (i = 0; i < 3; i++) {
-        one[0] = glyph[i];
-        gfx_panel(xs[i], y, 20, 16, i == 2 ? C_BOX_ON : C_FACE);
-        gfx_frame(xs[i], y, 20, 16, i == 2 && ((s_frame >> 3) & 1) ? C_ORANGE : C_GOLD);
-        gfx_text(xs[i] + 6, y + 4, one, C_INK);
-    }
-    {
-        int span = xs[2] - xs[0];
-        int p = (s_frame * 2) % (span + 12);
-        int sx = xs[2] + 6 - p;
-        if (sx >= xs[0] && sx <= xs[2] + 8) {
-            gfx_diamond(sx, y + 7, 2, C_GRAD);
-        }
-    }
-    gfx_center(114, "PRESS START", (s_frame & 32) ? C_WHITE : C_MUTED);
-    gfx_center(132, "IN A LAB, ST OPENS THE NOTE", C_MUTED);
+    gfx_center(28, "SABOTAGED", C_GOLD);
+    gfx_center(44, "MICROGRAD", C_TITLE);
+    gfx_center(64, "PATCH. RUN. WATCH.", C_INK);
+    gfx_center(84, "A LIVE SCALAR NET", C_MUTED);
+    gfx_center(112, "PRESS START", (g_frame & 32) ? C_WHITE : C_MUTED);
+    gfx_center(132, "DIAGNOSE THE CIRCUIT", C_MUTED);
 }
 
 static void draw_select(void) {
     int i;
-    gfx_text(8, 2, "LABS", C_TITLE);
-    for (i = 0; i < LV_COUNT; i++) {
-        int y = 14 + i * 10;
-        int on = i == s_sel;
-        u8 col = on ? C_GOLD : (unlocked(i) ? C_INK : C_MUTED);
+    gfx_text(8, 4, "CASES", C_TITLE);
+    for (i = 0; i < NLEVEL; i++) {
+        int y = 20 + i * 14;
+        int on = i == g_sel;
         if (on) {
-            gfx_rect(4, y - 1, 232, 10, C_PANEL);
-            gfx_rect(4, y - 1, 3, 10, unlocked(i) ? C_GOLD : C_MUTED);
+            gfx_rect(6, y - 2, 200, 12, C_PANEL);
         }
-        gfx_text(12, y, k_levels[i].name, col);
-        if (!unlocked(i)) {
-            gfx_text(196, y, "LOCK", C_MUTED);
-        }
-        if (s_cleared & (1u << i)) {
-            gfx_text(216, y, "*", C_GOOD);
+        gfx_text(12, y, k_name[i], on ? C_GOLD : C_INK);
+        if (g_cleared & (1u << i)) {
+            gfx_text(150, y, g_rank[i] == 3 ? "S" : g_rank[i] == 2 ? "A" : "B", C_GOOD);
         }
     }
-    gfx_hline(12, 138, 216, C_GOLD_DIM);
-    gfx_center(146, k_levels[s_sel].why, C_GOLD);
+    gfx_text(8, 146, k_why[g_sel], C_MUTED);
 }
 
 static void draw_brief(void) {
-    const Level *lv = &k_levels[s_level];
-    int i;
-    gfx_center(10, lv->name, C_TITLE);
-    gfx_center(24, lv->why, C_GOLD);
-    for (i = 0; i < 4; i++) {
-        gfx_center(42 + i * 12, lv->line[i], C_INK);
-    }
-    if (lv->mode == MD_GRAPH) {
-        gfx_text(20, 92, "VALUE", C_DATA);
-        gfx_text(80, 92, "GRAD", C_GRAD);
-        gfx_text(128, 92, "ORANGE = FIRE", C_ORANGE);
-    }
-    gfx_center(108, "GOAL", C_MUTED);
-    gfx_center(120, lv->goal, C_DATA);
-    gfx_center(140, "A GO   ST NOTE IN LAB", C_GOLD);
+    gfx_center(28, k_name[g_level], C_TITLE);
+    gfx_center(48, "SYMPTOM", C_MUTED);
+    gfx_center(64, k_why[g_level], C_GOLD);
+    gfx_center(88, "RUN SHOWS THE BREAK", C_INK);
+    gfx_center(104, "PATCH IT. THEN CONVERGE", C_INK);
+    gfx_center(128, "A ENTER", (g_frame & 16) ? C_WHITE : C_GOLD);
 }
 
-static void draw_clear(void) {
-    int i;
-    for (i = 0; i < 8; i++) {
-        int x = 18 + i * 28 + ((s_frame / 2 + i * 5) & 7);
-        gfx_diamond(x, 12, 2, (i & 1) ? C_GOLD : C_DATA);
+static void draw_rank(void) {
+    const char *r = g_last_rank == 3 ? "S" : g_last_rank == 2 ? "A" : "B";
+    char buf[8];
+    int n;
+    gfx_center(24, "CASE CLOSED", C_GOOD);
+    gfx_center(48, r, C_GOLD);
+    gfx_center(72, k_name[g_level], C_TITLE);
+    gfx_text(48, 96, "PATCH", C_MUTED);
+    n = g_last_patches;
+    buf[0] = (char)('0' + (n % 10));
+    buf[1] = 0;
+    if (n >= 10) {
+        buf[0] = (char)('0' + n / 10);
+        buf[1] = (char)('0' + n % 10);
+        buf[2] = 0;
     }
-    gfx_center(28, "MODULE STABLE", C_GOOD);
-    gfx_center(46, k_levels[s_level].name, C_TITLE);
-    gfx_center(64, k_levels[s_level].win, C_GOLD);
-    gfx_center(84, k_levels[s_level].payoff, C_INK);
-    gfx_center(104, k_levels[s_level].why, C_MUTED);
-    gfx_center(128, "PRESS A", (s_frame & 16) ? C_WHITE : C_GOLD);
-}
-
-static void draw_end(void) {
-    gfx_center(24, "THAT IS ALL OF IT", C_TITLE);
-    gfx_center(48, "A NET IS AN EXPRESSION.", C_INK);
-    gfx_center(62, "TRAINING IS NUDGING", C_INK);
-    gfx_center(76, "WEIGHTS AGAINST THE GRAD.", C_INK);
-    gfx_center(100, "EVERYTHING ELSE", C_MUTED);
-    gfx_center(114, "IS EFFICIENCY.", C_MUTED);
-    gfx_center(138, "PRESS START", C_GOLD);
+    gfx_text(104, 96, buf, C_INK);
+    gfx_text(136, 96, "EP", C_MUTED);
+    n = g_last_epochs;
+    {
+        char tmp[8];
+        int t = 0;
+        int p = 0;
+        if (n == 0) {
+            tmp[t++] = '0';
+        }
+        while (n && p < 6) {
+            buf[p++] = (char)('0' + n % 10);
+            n /= 10;
+        }
+        while (p) {
+            tmp[t++] = buf[--p];
+        }
+        tmp[t] = 0;
+        gfx_text(160, 96, tmp, C_INK);
+    }
+    gfx_center(128, "A NEXT CASE", (g_frame & 16) ? C_WHITE : C_GOLD);
 }
 
 void game_init(void) {
+    int i;
     gfx_init_pal();
-    s_screen = SC_TITLE;
-    s_level = 0;
-    s_sel = 0;
-    s_unlocked = 1;
-    s_cleared = 0;
-    s_frame = 0;
+    plat_set_pal(C_PLOT, 0x7C00 | 0x03E0 / 2); /* replaced below */
+    plat_set_pal(C_PLOT, (u16)((6) | (26 << 5) | (28 << 10)));
+    g_screen = SC_TITLE;
+    g_level = 0;
+    g_sel = 0;
+    g_frame = 0;
+    g_cleared = 0;
+    for (i = 0; i < NLEVEL; i++) {
+        g_rank[i] = 0;
+    }
 }
 
 void game_update(u16 keys, u16 prev) {
-    s_frame++;
-    if (s_toast_t > 0) {
-        s_toast_t--;
-    }
-    if (s_flash_t > 0) {
-        s_flash_t--;
-    }
-    if (s_spark_t > 0) {
-        s_spark_t--;
-    }
-    if (s_beat_t > 0) {
-        s_beat_t--;
+    g_frame++;
+    g_plot_age++;
+    if (g_screen == SC_PLAY) {
+        int i;
+        for (i = 0; i < g_npulse; i++) {
+            if (g_pulse[i].t < 20) {
+                g_pulse[i].t++;
+            }
+        }
     }
     if ((keys & (KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN)) == 0) {
-        s_repeat = 0;
-    } else {
-        s_repeat++;
+        g_tick = 0;
     }
-
-    if (s_screen == SC_TITLE) {
+    if (g_screen == SC_TITLE) {
         if (hit(keys, prev, KEY_START) || hit(keys, prev, KEY_A)) {
-            s_screen = SC_SELECT;
+            g_screen = SC_SELECT;
             plat_sfx(SFX_OK);
         }
-        if ((keys & (KEY_L | KEY_R | KEY_SELECT)) == (KEY_L | KEY_R | KEY_SELECT)) {
-            s_unlocked = 0xFFFF;
-            toast("ALL LABS OPEN");
-        }
         return;
     }
-    if (s_screen == SC_SELECT) {
-        if (hit(keys, prev, KEY_UP) && s_sel > 0) {
-            s_sel--;
+    if (g_screen == SC_SELECT) {
+        if (hit(keys, prev, KEY_UP) && g_sel > 0) {
+            g_sel--;
             plat_sfx(SFX_BLIP);
         }
-        if (hit(keys, prev, KEY_DOWN) && s_sel < LV_COUNT - 1) {
-            s_sel++;
+        if (hit(keys, prev, KEY_DOWN) && g_sel < NLEVEL - 1) {
+            g_sel++;
             plat_sfx(SFX_BLIP);
         }
-        if (hit(keys, prev, KEY_B)) {
-            s_screen = SC_TITLE;
-        }
         if (hit(keys, prev, KEY_A) || hit(keys, prev, KEY_START)) {
-            if (unlocked(s_sel)) {
-                load_level(s_sel);
-                s_screen = SC_BRIEF;
-                plat_sfx(SFX_OK);
-            } else {
-                plat_sfx(SFX_BAD);
-                toast("CLEAR THE LAST LAB FIRST");
-            }
-        }
-        return;
-    }
-    if (s_screen == SC_BRIEF) {
-        if (hit(keys, prev, KEY_A) || hit(keys, prev, KEY_START)) {
-            s_screen = SC_PLAY;
+            enter_level(g_sel);
+            plat_sfx(SFX_OK);
         }
         if (hit(keys, prev, KEY_B)) {
-            s_screen = SC_SELECT;
+            g_screen = SC_TITLE;
         }
         return;
     }
-    if (s_screen == SC_CLEAR) {
+    if (g_screen == SC_BRIEF) {
         if (hit(keys, prev, KEY_A) || hit(keys, prev, KEY_START)) {
-            if (s_level == LV_TRAIN) {
-                s_screen = SC_END;
-            } else {
-                s_sel = s_level + 1;
-                if (s_sel >= LV_COUNT) {
-                    s_sel = LV_COUNT - 1;
-                }
-                s_screen = SC_SELECT;
-            }
+            g_screen = SC_PLAY;
+            focus_watch();
+        }
+        if (hit(keys, prev, KEY_B)) {
+            g_screen = SC_SELECT;
         }
         return;
     }
-    if (s_screen == SC_END) {
-        if (hit(keys, prev, KEY_START) || hit(keys, prev, KEY_A)) {
-            s_screen = SC_TITLE;
+    if (g_screen == SC_RANK) {
+        if (hit(keys, prev, KEY_A) || hit(keys, prev, KEY_START)) {
+            g_sel = g_level;
+            g_screen = SC_SELECT;
         }
         return;
     }
-    if (s_screen == SC_PLAY) {
-        update_play(keys, prev);
+    if (hit(keys, prev, KEY_LEFT) || ((keys & KEY_LEFT) && g_tick > 10 && (g_frame & 3) == 0)) {
+        move_focus(-1, 0);
+    }
+    if (hit(keys, prev, KEY_RIGHT) || ((keys & KEY_RIGHT) && g_tick > 10 && (g_frame & 3) == 0)) {
+        move_focus(1, 0);
+    }
+    if (hit(keys, prev, KEY_UP) || ((keys & KEY_UP) && g_tick > 10 && (g_frame & 3) == 0)) {
+        move_focus(0, -1);
+    }
+    if (hit(keys, prev, KEY_DOWN) || ((keys & KEY_DOWN) && g_tick > 10 && (g_frame & 3) == 0)) {
+        move_focus(0, 1);
+    }
+    if (keys & (KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN)) {
+        g_tick++;
+    }
+    if (hit(keys, prev, KEY_A)) {
+        build_focus();
+        apply_focus();
+    }
+    if (hit(keys, prev, KEY_B)) {
+        restore_snap();
+        plat_sfx(SFX_BLIP);
+    }
+    if (hit(keys, prev, KEY_START)) {
+        g_run = !g_run;
+        plat_sfx(g_run ? SFX_FLOW : SFX_BLIP);
+    }
+    if (hit(keys, prev, KEY_SELECT)) {
+        if (!g_fast && !g_fit) {
+            g_fast = 1;
+        } else if (g_fast && !g_fit) {
+            g_fast = 0;
+            g_fit = 1;
+        } else if (!g_fast && g_fit) {
+            g_fast = 1;
+        } else {
+            g_fast = 0;
+            g_fit = 0;
+        }
+        g_plot_age = 99;
+        plat_sfx(SFX_BLIP);
+    }
+    if (hit(keys, prev, KEY_L)) {
+        g_overlay = (g_overlay + 3) % 4;
+    }
+    if (hit(keys, prev, KEY_R)) {
+        g_overlay = (g_overlay + 1) % 4;
+    }
+    if (g_run) {
+        if ((g_frame % (g_fast ? 2 : 8)) == 0) {
+            net_epoch(&g_net);
+            after_epoch();
+        }
     }
 }
 
 void game_draw(void) {
     gfx_sky();
-    if (s_screen == SC_PLAY && !s_help) {
-        gfx_grid(8, 24, 224, 108);
-    }
-    switch (s_screen) {
+    switch (g_screen) {
     case SC_TITLE:
         draw_title();
         break;
@@ -1831,13 +1256,14 @@ void game_draw(void) {
         draw_brief();
         break;
     case SC_PLAY:
+        draw_hud();
+        if (g_nf == 0) {
+            build_focus();
+        }
         draw_play();
         break;
-    case SC_CLEAR:
-        draw_clear();
-        break;
-    case SC_END:
-        draw_end();
+    case SC_RANK:
+        draw_rank();
         break;
     default:
         break;
@@ -1845,101 +1271,181 @@ void game_draw(void) {
 }
 
 #ifdef HOST
-int game_screen(void) { return s_screen; }
-void game_unlock_all(void) { s_unlocked = 0xFFFF; }
-void game_goto_level(int id) {
-    load_level(id);
-    s_screen = SC_PLAY;
-}
-int game_level_cleared(int id) { return (s_cleared & (1u << id)) != 0; }
-
-static int approx(fx a, fx b, fx tol) { return fx_abs(a - b) <= tol; }
-
-int game_host_test(void) {
-    int fails = 0;
-    Graph g;
-    u8 a, b, c, e, d, f, l;
-    g.count = 0;
-    /* We test through the public graph API with a local graph. */
-    {
-        /* rebuild famous on s_g via load */
-        load_level(LV_CHAIN);
-        graph_forward_all(&s_g);
-        if (!approx(s_g.n[s_g.out].data, -FX_FROM_INT(8), FX_ONE / 8)) {
-            fails++;
-        }
-        graph_backward_all(&s_g);
-        /* leaves: a=0,b=1,c=3,f=5 typically but we search by label */
+static void host_fix(void) {
+    switch (g_level) {
+    case 0:
+        g_net.n[g_watch[0]].op = OP_RELU;
+        break;
+    case 1:
+        g_net.n[g_watch[0]].accum = 1;
+        break;
+    case 2:
+        g_net.n[g_watch[0]].preset_i = 2;
+        break;
+    case 3:
+        g_net.zero_grad = 1;
+        break;
+    case 4:
+        g_lr_i = 2;
+        break;
+    case 5:
+        restore_snap();
         {
             int i;
-            fx ag = 0, bg = 0, cg = 0, fg = 0;
-            for (i = 0; i < s_g.count; i++) {
-                if (s_g.n[i].label[0] == 'A' && s_g.n[i].label[1] == 0) {
-                    ag = s_g.n[i].grad;
-                }
-                if (s_g.n[i].label[0] == 'B' && s_g.n[i].label[1] == 0) {
-                    bg = s_g.n[i].grad;
-                }
-                if (s_g.n[i].label[0] == 'C' && s_g.n[i].label[1] == 0) {
-                    cg = s_g.n[i].grad;
-                }
-                if (s_g.n[i].label[0] == 'F' && s_g.n[i].label[1] == 0) {
-                    fg = s_g.n[i].grad;
-                }
-            }
-            if (!approx(ag, FX_FROM_INT(6), FX_ONE / 4)) {
-                fails++;
-            }
-            if (!approx(bg, FX_FROM_INT(-4), FX_ONE / 4)) {
-                fails++;
-            }
-            if (!approx(cg, FX_FROM_INT(-2), FX_ONE / 4)) {
-                fails++;
-            }
-            if (!approx(fg, FX_FROM_INT(4), FX_ONE / 4)) {
-                fails++;
+            for (i = 0; i < g_net.norder; i++) {
+                g_net.back[i] = g_net.order[g_net.norder - 1 - i];
             }
         }
+        break;
+    case 6:
+        g_net.n[g_watch[0]].op = OP_MUL;
+        g_net.zero_grad = 1;
+        break;
+    default:
+        g_net.n[g_watch[0]].preset_i = 1;
+        g_net.n[g_watch[1]].accum = 1;
+        g_lr_i = 2;
+        break;
     }
-    load_level(LV_TWICE);
-    graph_backward_all(&s_g);
-    if (!approx(s_g.n[0].grad, FX_FROM_INT(2), FX_ONE / 8)) {
-        fails++;
+    restart_run();
+}
+
+static int g_direct_fails;
+
+static void expect(int cond, const char *msg) {
+    if (!cond) {
+        g_direct_fails++;
+        /* host printf lives in game_host_test via the counter */
+        (void)msg;
     }
-    load_level(LV_NEURON);
-    graph_backward_all(&s_g);
+}
+
+int game_host_test(void) {
+    int level;
+    int fails = 0;
+    Net t;
+    g_direct_fails = 0;
+    fx_dtanh(FX_FROM_INT(4));
+    expect(fx_dtanh(FX_FROM_INT(4)) < FX_ONE / 40, "tanh deriv at 4");
+    expect(fx_tanh(0) == 0 || fx_abs(fx_tanh(0)) < FX_ONE / 50, "tanh 0");
+    expect(fx_abs(fx_tanh(FX_FROM_INT(2)) - (FX_ONE - FX_ONE / 25)) < FX_ONE / 10, "tanh 2");
+
+    net_clear(&t);
     {
-        int i;
-        fx w2g = FX_ONE, w1g = 0, bgv = 0;
-        for (i = 0; i < s_g.count; i++) {
-            if (s_g.n[i].label[0] == 'W' && s_g.n[i].label[1] == '2') {
-                w2g = s_g.n[i].grad;
-            }
-            if (s_g.n[i].label[0] == 'W' && s_g.n[i].label[1] == '1') {
-                w1g = s_g.n[i].grad;
-            }
-            if (s_g.n[i].label[0] == 'B' && s_g.n[i].label[1] == 0) {
-                bgv = s_g.n[i].grad;
-            }
+        int x = net_add(&t, OP_INPUT, FX_FROM_INT(2), 1, 0, 0, "X");
+        int w = net_add(&t, OP_PARAM, FX_ONE, 0, 0, 0, "W");
+        int m = net_add(&t, OP_MUL, 0, 1, 0, 0, "M");
+        int y = net_add(&t, OP_CONST, FX_FROM_INT(2), 1, 0, 0, "Y");
+        int l = net_add(&t, OP_MSE, 0, 1, 0, 0, "L");
+        net_parents(&t, m, w, x);
+        net_parents(&t, l, m, y);
+        net_mark_io(&t, x, NET_NONE, y, m, l);
+        net_sample(&t, FX_FROM_INT(2), 0, FX_FROM_INT(2));
+        t.zero_grad = 1;
+        t.lr = 0;
+        net_build_order(&t);
+        net_epoch(&t);
+        /* pred = 1*2 = 2, loss 0, grad 0 */
+        expect(fx_abs(t.n[m].data - FX_FROM_INT(2)) < FX_ONE / 20, "mul forward");
+        expect(fx_abs(t.loss_now) < FX_ONE / 50, "mse zero");
+    }
+    net_clear(&t);
+    {
+        int x = net_add(&t, OP_INPUT, FX_ONE, 1, 0, 0, "X");
+        int w = net_add(&t, OP_PARAM, 0, 0, 0, 0, "W");
+        int a = net_add(&t, OP_MUL, 0, 1, 0, 0, "A");
+        int b = net_add(&t, OP_MUL, 0, 1, 0, 0, "B");
+        int s = net_add(&t, OP_ADD, 0, 1, 0, 0, "S");
+        int y = net_add(&t, OP_CONST, 0, 1, 0, 0, "Y");
+        int l = net_add(&t, OP_MSE, 0, 1, 0, 0, "L");
+        fx half_g;
+        fx full_g;
+        net_parents(&t, a, w, x);
+        net_parents(&t, b, w, x);
+        net_parents(&t, s, a, b);
+        net_parents(&t, l, s, y);
+        net_mark_io(&t, x, NET_NONE, y, s, l);
+        net_sample(&t, FX_ONE, 0, FX_FROM_INT(2));
+        t.lr = 0;
+        t.zero_grad = 1;
+        t.n[w].accum = 0;
+        net_build_order(&t);
+        net_epoch(&t);
+        half_g = fx_abs(t.n[w].grad);
+        t.n[w].data = 0;
+        t.n[w].grad = 0;
+        t.n[w].accum = 1;
+        t.epoch = 0;
+        net_epoch(&t);
+        full_g = fx_abs(t.n[w].grad);
+        expect(full_g > half_g + half_g / 2, "diamond += doubles");
+    }
+
+    for (level = 0; level < NLEVEL; level++) {
+        int e;
+        load_level(level);
+        g_screen = SC_PLAY;
+        for (e = 0; e < k_par_e[level]; e++) {
+            net_epoch(&g_net);
+            after_epoch();
         }
-        if (!approx(w2g, 0, FX_ONE / 5)) {
+        if (g_screen == SC_RANK || (lesson_ok() && g_net.loss_now < k_goal[level])) {
+            printf("L%d unfixed still solved loss=%d ep=%d\n", level, (int)g_net.loss_now, g_net.epoch);
             fails++;
         }
-        if (!approx(w1g, FX_ONE, FX_ONE / 3)) {
-            fails++;
+        load_level(level);
+        g_screen = SC_PLAY;
+        host_fix();
+        for (e = 0; e < k_par_e[level]; e++) {
+            if (g_screen == SC_RANK) {
+                break;
+            }
+            net_epoch(&g_net);
+            after_epoch();
         }
-        if (!approx(bgv, FX_HALF, FX_ONE / 4)) {
+        if (g_screen != SC_RANK) {
+            int ni;
+            printf("L%d fix missed loss=%d ep=%d lesson=%d boom=%d backok=%d\n", level, (int)g_net.loss_now,
+                   g_net.epoch, lesson_ok(), g_net.boom, net_back_ok(&g_net));
+            for (ni = 0; ni < g_net.count; ni++) {
+                if (g_net.n[ni].op == OP_PARAM || ni == g_net.pred) {
+                    printf("  %s data=%d grad=%d op=%d\n", g_net.n[ni].name, (int)g_net.n[ni].data,
+                           (int)g_net.n[ni].grad, g_net.n[ni].op);
+                }
+            }
+            fails++;
+        } else if (g_last_rank < 2) {
+            printf("L%d rank B patches=%d ep=%d\n", level, g_last_patches, g_last_epochs);
             fails++;
         }
     }
-    (void)a;
-    (void)b;
-    (void)c;
-    (void)e;
-    (void)d;
-    (void)f;
-    (void)l;
-    (void)g;
-    return fails;
+    return fails + g_direct_fails;
+}
+
+void game_boot_level(int id) {
+    if (id < 0) {
+        id = 0;
+    }
+    if (id >= NLEVEL) {
+        id = NLEVEL - 1;
+    }
+    load_level(id);
+    g_screen = SC_PLAY;
+    focus_watch();
+}
+
+int game_screen(void) { return g_screen; }
+
+int game_level_cleared(int id) { return (g_cleared & (1u << id)) != 0; }
+
+void game_host_fix(void) { host_fix(); }
+
+void game_host_epochs(int n) {
+    int i;
+    g_screen = SC_PLAY;
+    for (i = 0; i < n && g_screen == SC_PLAY; i++) {
+        net_epoch(&g_net);
+        after_epoch();
+    }
 }
 #endif

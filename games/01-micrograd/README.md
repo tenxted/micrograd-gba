@@ -1,84 +1,62 @@
-# MICROGRAD
+# SABOTAGED // MICROGRAD
 
-Part 1 of the [Zero to Hero](../../README.md) games. It teaches Andrej Karpathy’s [building micrograd](https://karpathy.ai/zero-to-hero.html) by making you *do* the lecture.
+Part 1 of the [Zero to Hero](../../README.md) games. It teaches Andrej Karpathy’s [building micrograd](https://karpathy.ai/zero-to-hero.html) by putting you inside a live scalar net that someone has broken.
 
-You do not sit through quizzes about derivatives. You bump a number and watch the output flinch. You evaluate a graph in topological order. You fire backward from the loss, one local rule at a time. You forget to zero-grad, and the pile-up is the punchline.
+Every case opens already sabotaged. You move a cursor, read the forward value and the grad, patch the bad gate or the bad step, and hit Run. Training plays itself. The loss curve and the decision boundary tell you if the fix was the real one.
 
-The same scalar autograd engine runs on the GBA and in the browser. The ROM is a real `.gba`.
+The same engine runs on the GBA and in the browser. The ROM is a real `.gba`. Numbers are Q16.16 fixed point. `tanh` and its derivative come from lookup tables.
 
-![Title screen. MICROGRAD, Zero to Hero. Three nodes, plus, times, and L, and a prompt to press Start.](docs/title.png)
+![Title screen. SABOTAGED MICROGRAD. Patch, run, watch.](docs/title.png)
 
-## The labs
+## Cases
 
-They follow the video’s order:
+Eight circuits, all unlocked. A rank is S, A, or B from how many patches you used and how many epochs it took to converge. S is the clean fix. Extra patches or a long grind drop you to A, then B.
 
-1. **A tiny bump** — slope is how hard `f` cares when you nudge `x`.
-2. **Find the valley** — `f(x) = 3x² − 4x + 5`. Follow the slope downhill.
-3. **Three knobs** — `d = a*b + c`. Partial derivatives as which way to turn each knob.
-4. **The expression** — a `Value` remembers its parents. Forward pass, in order.
-5. **Through the mul** — each input gets the *other* one times the incoming grad.
-6. **Plus routes** — addition copies the gradient. It is a wire.
-7. **L = (a·b + c)·f** — Karpathy’s graph, backprop by hand.
-8. **One step** — nudge leaves along their gradients. `L` should rise.
-9. **tanh** — squash, then feel the gate `1 − o²` close when you saturate.
-10. **A neuron** — `o = tanh(x1 w1 + x2 w2 + b)`. `x2` is 0, so `w2` cannot matter.
-11. **Used twice** — `b = a + a`. Two paths, grads add. `+=`, not overwrite.
-12. **Train** — loss, zero-grad, backward, step. Forget zero-grad and they pile up.
+1. **Dead wire** — a gate is stuck at zero, so the backward pulse dies.
+2. **Diamond** — one value feeds two paths, and the combiner overwrites (`=`) instead of adding (`+=`).
+3. **Sat wall** — the start weight pins `tanh` flat. The local derivative is basically gone.
+4. **Hangover** — `zero_grad` is off, so `.grad` keeps stacking and the weight flies off.
+5. **Wobble** — the learning rate is 2. Loss bounces instead of settling.
+6. **Bad order** — backward fires a node before its consumer has a grad.
+7. **Neuron** — one 2-input neuron, two faults. Carve a line between two blobs.
+8. **Meltdown** — a tiny two-hidden MLP on an XOR-shaped set. Three faults. The boundary has to bend.
 
-![The lab list, from A Tiny Bump through Train.](docs/labs.png)
+![The case list. Dead wire is selected, and the symptom is that the gate outputs zero.](docs/cases.png)
+
+![Dead wire. The selected gate is red, its value is 0, its grad is -3, and the loss sparkline is flat.](docs/dead.png)
+
+![Diamond. W is marked with an overwrite, both paths still carry pulses, and the loss is falling but the grad is only half of what the chain rule wants.](docs/diamond.png)
+
+![Sat wall. The weight sits near 4, the tanh node is flagged, and the loss does not move.](docs/sat.png)
+
+![Bad order. The backward schedule is red because a node runs before the one downstream of it.](docs/order.png)
+
+![Neuron, patched. The fit view shows a line splitting the two classes.](docs/neuron.png)
+
+![Meltdown, patched. The boundary bends between the XOR corners.](docs/melt.png)
+
+![Case closed. Dead wire, rank S, one patch, two epochs.](docs/rank.png)
 
 ## Controls
 
-| GBA | Keyboard (browser) |
-| --- | --- |
-| D-pad | Arrow keys |
-| A | Z |
-| B | X |
-| Start | Enter (opens the lab note; on One Step / Train it is a verb) |
-| Select | Shift (on One Step: lab note) |
-| L / R | Q / W |
+| GBA | Keyboard (browser) | What it does |
+| --- | --- | --- |
+| D-pad | Arrow keys | Move the cursor |
+| A | Z | Cycle the patch on the selected node, or step one epoch while paused |
+| B | X | Reset the run to the sabotaged start |
+| Start | Enter | Run or pause |
+| Select | Shift | Cycle 1× loss, 4× loss, 1× fit, 4× fit |
+| L / R | Q / W | Forward pulses, backward pulses, or the fault overlay |
 
-B returns to the lab list. On the title screen, L+R+Select opens every lab.
-
-## How the teaching works
-
-Each lab opens with why it exists and a one-line goal. During play the top bar keeps that goal, and the bottom bar coaches the next move from the live graph. Start (Select on One Step) reopens the lab note.
-
-The pictures are the lesson:
-
-![A tiny bump. f(x) = 2x, with the gold run and the red rise drawn on the curve.](docs/bump.png)
-
-![Find the valley. f(x) = 3x² − 4x + 5, the same bump drawn next to 6x−4.](docs/valley.png)
-
-- On the plots, the gold and red corner is rise over run. `H` is the bump, `DF` is how much `f` moved, and slope is `DF/H`. In the valley the same bump is printed next to `6x−4`.
-
-![Three knobs. d = a*b + c, the partial DD/DA = B, and the meter’s green side where D is at most 0.](docs/knobs.png)
-
-- Knob cards are partial derivatives. `DD/DA = B`. The meter’s green side is `D <= 0`.
-
-![L = (a·b + c)·f. Green numbers are values, the red number is the grad, and the orange edge is ready to fire.](docs/chain.png)
-
-![Used twice. Two wires leave A, each tagged +1, so the grads add.](docs/twice.png)
-
-- Graph chips: gold tab is a weight, gray tab is frozen data, green number is the forward value, red number is the grad. An orange edge is armed. A wire tag is the local factor (`*-2`, `+1`, or the tanh gate). Two wires out of one node mean the grads add.
-
-![tanh. The output flattens as n grows, and the purple gate 1 − o² closes.](docs/tanh.png)
-
-- tanh squashes into ±1. Purple is the gate `1 − o²`, and it closes when the curve flattens.
-
-![Train. The step lamp is lit, the weights have moved, and the loss curve is falling.](docs/train.png)
-
-![Train with zero skipped. The zero lamp is red, the curve is the piled loss, and the coach says the grads are still stacked.](docs/train-piled.png)
-
-- Train lamps are the loop: forward, zero, backward, step. The curve is the loss. Skip zero and the zero lamp goes red because the grads stacked.
+On a node, cyan is the forward value and orange is the grad. A red frame is a dead unit. Orange is saturation. Purple is a dropped `+=`. While a run is going, cyan pulses travel toward the loss and orange pulses travel back toward the weights.
 
 ## Build
 
-From this directory. You need `arm-none-eabi-gcc` for the ROM, ordinary `gcc` for the host tester, and `clang` with wasm32 for the browser build. From the repository root, `make -C games/01-micrograd` builds this part and `make` builds every game.
+From this directory. You need `arm-none-eabi-gcc` for the ROM, ordinary `gcc` for the host tester, and `clang` with `wasm-ld` for the browser build. From the repository root, `make -C games/01-micrograd` builds this part and `make` builds every game.
 
 ```bash
 make            # ROM + host + wasm
-make test       # autograd checks against the lecture numbers
+make test       # each case fails while sabotaged and clears on the real fix
 make gba        # dist/micrograd.gba
 ```
 
@@ -94,6 +72,6 @@ npm run dev
 
 ## From scratch, on purpose
 
-No libgba, no engine SDK. This part is a cartridge header, an ARM startup stub, a linker script, Mode 4 software drawing, and a Q16.16 `Value` graph with `+`, `*`, and `tanh` — the same local backward rules as [micrograd](https://github.com/karpathy/micrograd).
+No libgba, no engine SDK. This part is a cartridge header, an ARM startup stub, a linker script, Mode 4 software drawing, and a Q16.16 graph with add, sub, mul, relu, tanh, and squared error. Backward is the local rule for each op: the other input for mul, `1 - tanh²` for tanh, and `+=` unless that node was sabotaged to overwrite.
 
 The Nintendo logo bytes in the header are the ones every GBA homebrew fixer writes so the BIOS will boot the ROM.

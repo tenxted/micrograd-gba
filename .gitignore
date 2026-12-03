@@ -1,0 +1,7 @@
+dist/*.o
+dist/*.elf
+dist/micrograd-host
+web/node_modules
+web/dist
+*.ppm
+.DS_Store

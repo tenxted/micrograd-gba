@@ -57,6 +57,8 @@ make test       # autograd checks against the lecture numbers
 make gba        # dist/micrograd.gba
 ```
 
+Push a `v*` tag, such as `v0.1.0`, and the Release workflow builds `micrograd.gba` and attaches it to that GitHub Release. The same workflow can be started from the Actions tab; it asks for the tag.
+
 Play the ROM in [mGBA](https://mgba.io/) or on hardware. Play the same engine in a browser:
 
 ```bash

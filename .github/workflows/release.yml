@@ -1,0 +1,57 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish, for example v0.1.0
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish micrograd.gba
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install the ARM bare-metal toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi
+
+      - name: Check the autograd engine
+        run: make test
+
+      - name: Build the ROM
+        run: make gba
+
+      - name: Check the ROM header
+        run: file dist/micrograd.gba | grep -q "Game Boy Advance ROM image"
+
+      - name: Publish the ROM
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          tag="$RELEASE_TAG"
+          if [[ ! "$tag" =~ ^v[0-9]+([.][0-9]+)*([.-][A-Za-z0-9.]+)?$ ]]; then
+            echo "Release tag must look like v0.1.0 (got: ${tag})" >&2
+            exit 1
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/micrograd.gba --clobber
+          else
+            gh release create "$tag" dist/micrograd.gba \
+              --target "$GITHUB_SHA" \
+              --title "micrograd ${tag}" \
+              --generate-notes
+          fi

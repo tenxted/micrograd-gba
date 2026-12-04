@@ -9,7 +9,7 @@ A Game Boy Advance game for each part of Andrej Karpathy’s [Neural Networks: Z
 | Part | Lecture | Game |
 | --- | --- | --- |
 | 1 | Building micrograd | [01-micrograd](games/01-micrograd/README.md) |
-| 2 | Building makemore | — |
+| 2 | Building makemore | [02-makemore](games/02-makemore/README.md) |
 | 3 | Makemore: MLP | — |
 | 4 | Makemore: activations, gradients, BatchNorm | — |
 | 5 | Makemore: backprop ninja | — |
@@ -26,9 +26,10 @@ make                          # every game: ROM, host, wasm
 make test                     # each game's checks
 make gba                      # dist/*.gba, one ROM per game
 make -C games/01-micrograd    # just part 1
+make -C games/02-makemore     # just part 2
 ```
 
-Play a ROM in [mGBA](https://mgba.io/) or on hardware. Part 1 in the browser is in [its readme](games/01-micrograd/README.md).
+Play a ROM in [mGBA](https://mgba.io/) or on hardware. Browser builds are in each part's readme.
 
 Push a `v*` tag, such as `v0.1.0`, and the Release workflow builds every game and attaches each `.gba` to that GitHub Release. The same workflow can be started from the Actions tab; it asks for the tag.
 

@@ -1,0 +1,13 @@
+{
+  "name": "makemore-gba",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 4521",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4521"
+  },
+  "devDependencies": {
+    "vite": "^6.0.3"
+  }
+}

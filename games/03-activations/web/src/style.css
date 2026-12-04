@@ -1,0 +1,187 @@
+:root {
+  --bg: #12141c;
+  --ink: #efe7d4;
+  --muted: #9aa3b5;
+  --gold: #e2b84a;
+  --plastic: #2a3350;
+  --bezel: #1a2033;
+  --screen: #0b1020;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+  background: radial-gradient(1200px 600px at 50% 0%, #1c2440, var(--bg));
+  color: var(--ink);
+  font-family: "Segoe UI", Tahoma, sans-serif;
+}
+
+.shell {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 16px 16px 32px;
+}
+
+.brand {
+  text-align: center;
+  margin-bottom: 16px;
+}
+
+.kicker {
+  margin: 0;
+  letter-spacing: 0.28em;
+  text-transform: uppercase;
+  font-size: 11px;
+  color: var(--gold);
+}
+
+h1 {
+  margin: 6px 0 0;
+  font-size: 36px;
+  letter-spacing: 0.12em;
+}
+
+.sub {
+  margin: 6px 0 0;
+  color: var(--muted);
+}
+
+.device {
+  background: linear-gradient(180deg, #3a456c, var(--plastic));
+  border-radius: 28px;
+  padding: 18px 18px 12px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.bezel {
+  background: var(--bezel);
+  border-radius: 12px;
+  padding: 12px;
+}
+
+.screen-wrap {
+  width: 100%;
+  background: var(--screen);
+  border-radius: 6px;
+  overflow: hidden;
+  line-height: 0;
+}
+
+canvas {
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  aspect-ratio: 240 / 160;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  display: block;
+  background: #0b1020;
+}
+
+.speaker {
+  text-align: center;
+  margin: 10px 0 0;
+  font-size: 12px;
+  letter-spacing: 0.4em;
+  text-transform: lowercase;
+  color: #c9d2e8;
+}
+
+.pads {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.dpad,
+.face,
+.menu,
+.shoulders {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+}
+
+.dpad {
+  flex-direction: column;
+}
+
+.mid {
+  display: flex;
+  gap: 28px;
+}
+
+button {
+  min-width: 48px;
+  min-height: 40px;
+  border: 0;
+  border-radius: 12px;
+  background: #1c2338;
+  color: var(--ink);
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 3px 0 #0b1020;
+}
+
+button:active {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+
+.face .a {
+  background: #8b2a32;
+}
+
+.face .b {
+  background: #3a4a8a;
+}
+
+.help {
+  margin-top: 22px;
+  color: var(--muted);
+  font-size: 14px;
+  text-align: center;
+}
+
+kbd,
+code {
+  background: #1c2338;
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: var(--ink);
+}
+
+@media (min-width: 700px) {
+  .device {
+    padding: 18px 18px 12px;
+  }
+}
+
+@media (max-height: 860px) {
+  .shell {
+    padding: 10px 16px 16px;
+  }
+  h1 {
+    font-size: 28px;
+  }
+  .brand {
+    margin-bottom: 8px;
+  }
+  .pads {
+    margin-top: 10px;
+  }
+  .help {
+    margin-top: 10px;
+    font-size: 13px;
+  }
+  button {
+    min-height: 36px;
+  }
+}

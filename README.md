@@ -11,9 +11,9 @@ A Game Boy Advance game for each part of Andrej Karpathy’s [Neural Networks: Z
 | 1 | Building micrograd | [01-micrograd](games/01-micrograd/README.md) |
 | 2 | Building makemore | [02-makemore](games/02-makemore/README.md) |
 | 3 | Activations, gradients, BatchNorm | [03-activations](games/03-activations/README.md) |
-| 4 | Makemore: MLP | — |
-| 5 | Makemore: backprop ninja | — |
-| 6 | Makemore: WaveNet | — |
+| 4 | WaveNet and explicit backprop | [04-wavenet](games/04-wavenet/README.md) |
+| 5 | Makemore: MLP | — |
+| 6 | WaveNet, included in part 4 | — |
 | 7 | Let's build GPT | — |
 | 8 | The GPT tokenizer | — |
 
@@ -28,6 +28,7 @@ make gba                      # dist/*.gba, one ROM per game
 make -C games/01-micrograd    # just part 1
 make -C games/02-makemore     # just part 2
 make -C games/03-activations  # just part 3
+make -C games/04-wavenet     # just part 4
 ```
 
 Play a ROM in [mGBA](https://mgba.io/) or on hardware. Browser builds are in each part's readme.

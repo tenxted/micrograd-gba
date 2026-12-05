@@ -1,7 +1,7 @@
 # One directory under games/ per syllabus part. Each game's Makefile must
 # provide all, gba, host, wasm, test, and clean, and write dist/<name>.gba.
 # `make gba` builds every game and copies those ROMs into dist/ for a release.
-GAMES := 01-micrograd 02-makemore 03-activations 04-wavenet
+GAMES := 01-micrograd 02-makemore 03-activations 04-wavenet 05-gpt
 
 .PHONY: all gba host wasm test clean collect $(GAMES)
 
